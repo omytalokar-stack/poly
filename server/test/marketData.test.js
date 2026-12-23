@@ -388,3 +388,45 @@ test('CLOB failures log HTTP status and update degraded health latency', async (
   assert.ok(errorLogs.some((line) => line.includes('HTTP 503')));
   assert.ok(errorLogs.every((line) => !line.includes('up-token')));
 });
+
+test('Bybit unsupported symbols are cached and stop repeat REST requests', async (t) => {
+  const originalDateNow = Date.now;
+  const originalConsoleError = console.error;
+  const errorLogs = [];
+  let timeOffset = 10 * 60 * 1000;
+  let bybitRequests = 0;
+  Date.now = () => originalDateNow() + timeOffset;
+  globalThis.fetch = async (url) => {
+    const address = String(url);
+    if (address.startsWith(primary)) return jsonResponse({ error: 'rate limited' }, 418);
+    if (address.startsWith(bybit)) {
+      bybitRequests += 1;
+      return jsonResponse({
+        retCode: 10001,
+        retMsg: 'Not supported symbols',
+      });
+    }
+    throw new Error(`Unexpected request: ${address}`);
+  };
+  console.error = (...args) => errorLogs.push(args.join(' '));
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    Date.now = originalDateNow;
+    console.error = originalConsoleError;
+  });
+
+  const market = { symbol: 'ZECUSDT', timeframe: '5m' };
+  const firstAttempt = await fetchMarketSnapshots([market]);
+  const initialBybitRequestCount = bybitRequests;
+  const secondAttempt = await fetchMarketSnapshots([market]);
+
+  assert.equal(firstAttempt.failures.length, 1);
+  assert.equal(secondAttempt.failures.length, 1);
+  assert.equal(initialBybitRequestCount, 3);
+  assert.equal(bybitRequests, initialBybitRequestCount);
+  assert.equal(
+    errorLogs.filter((line) => line.includes('Bybit REST')).length,
+    1,
+  );
+  assert.ok(errorLogs.some((line) => line.includes('retCode 10001')));
+});

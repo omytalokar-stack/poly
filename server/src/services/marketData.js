@@ -10,6 +10,7 @@ const CLOB = 'https://clob.polymarket.com';
 const REQUEST_TIMEOUT_MS = 8000;
 const BINANCE_COOLDOWN_MIN_MS = 2 * 60 * 1000;
 const BINANCE_COOLDOWN_MAX_MS = 5 * 60 * 1000;
+const BYBIT_UNSUPPORTED_SYMBOL_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const CLOB_HEALTH_INTERVAL_MS = 60 * 1000;
 const ACTIVE_MARKETS_CACHE_MS = 15 * 1000;
 const MARKET_PAGE_SIZE = 100;
@@ -36,6 +37,7 @@ let clobHealthProbePromise = null;
 let lastGammaSelectionFailure = null;
 let lastBinanceFallbackReason = null;
 let activeMarketsCache = null;
+const bybitUnsupportedSymbols = new Map();
 
 const services = new Map([
   ['binance', { status: 'offline', latencyMs: 0, lastSyncAt: 0 }],
@@ -395,7 +397,26 @@ async function fetchBinanceSnapshotPrimary(symbol, timeframes) {
   return createSnapshot(symbol, candleRows, depth);
 }
 
-async function fetchBybitResult(path) {
+function getBybitUnsupportedError(symbol) {
+  const key = symbol.toUpperCase();
+  const expiresAt = bybitUnsupportedSymbols.get(key);
+  if (!expiresAt) return null;
+  if (expiresAt <= Date.now()) {
+    bybitUnsupportedSymbols.delete(key);
+    return null;
+  }
+  const error = new Error(`Bybit does not support ${key} (retCode 10001)`);
+  error.unsupportedSymbol = key;
+  error.cachedUnsupported = true;
+  return error;
+}
+
+async function fetchBybitResult(path, symbol) {
+  if (symbol) {
+    const cachedError = getBybitUnsupportedError(symbol);
+    if (cachedError) throw cachedError;
+  }
+
   try {
     const response = await fetchJson(`${BYBIT}${path}`);
     if (response?.retCode !== 0 || !response.result) {
@@ -403,11 +424,23 @@ async function fetchBybitResult(path) {
         `Bybit returned retCode ${response?.retCode ?? 'missing'}: ${response?.retMsg || 'invalid response'}`,
       );
       error.providerCode = response?.retCode;
+      if (response?.retCode === 10001 && symbol) {
+        const key = symbol.toUpperCase();
+        const alreadyCached = Boolean(getBybitUnsupportedError(key));
+        bybitUnsupportedSymbols.set(
+          key,
+          Date.now() + BYBIT_UNSUPPORTED_SYMBOL_COOLDOWN_MS,
+        );
+        error.unsupportedSymbol = key;
+        error.cachedUnsupported = alreadyCached;
+      }
       throw error;
     }
     return response.result;
   } catch (error) {
-    logRequestFailure(`Bybit REST ${path}`, error);
+    if (!error.unsupportedSymbol || !error.cachedUnsupported) {
+      logRequestFailure(`Bybit REST ${path}`, error);
+    }
     throw error;
   }
 }
@@ -437,17 +470,21 @@ function normalizeBybitKlines(result, intervalMinutes) {
 }
 
 async function fetchBybitSnapshot(symbol, timeframes) {
+  const cachedError = getBybitUnsupportedError(symbol);
+  if (cachedError) throw cachedError;
   const intervals = [...new Set([1, ...timeframes.map((timeframe) => TIMEFRAMES[timeframe].minutes)])];
   const [klineResults, orderbook] = await Promise.all([
     Promise.all(
       intervals.map((minutes) =>
         fetchBybitResult(
           `/v5/market/kline?category=spot&symbol=${encodeURIComponent(symbol)}&interval=${minutes}&limit=30`,
+          symbol,
         ),
       ),
     ),
     fetchBybitResult(
       `/v5/market/orderbook?category=spot&symbol=${encodeURIComponent(symbol)}&limit=20`,
+      symbol,
     ),
   ]);
   const candleRows = Object.fromEntries(
@@ -490,13 +527,20 @@ async function fetchMarketDataBundle(symbol, timeframes) {
     try {
       return await fetchBybitSnapshot(symbol, timeframes);
     } catch (bybitError) {
-      console.error(
-        `[market-data] Binance and Bybit snapshots unavailable: ${binanceError.message}; ${bybitError.message}`,
-      );
-      throw new Error(
+      if (!bybitError.unsupportedSymbol) {
+        console.error(
+          `[market-data] Binance and Bybit snapshots unavailable: ${binanceError.message}; ${bybitError.message}`,
+        );
+      }
+      const error = new Error(
         `Binance failed (${binanceError.message}); Bybit fallback failed (${bybitError.message})`,
         { cause: bybitError },
       );
+      if (bybitError.unsupportedSymbol) {
+        error.unsupportedSymbol = bybitError.unsupportedSymbol;
+        error.cachedUnsupported = true;
+      }
+      throw error;
     }
   }
 }
