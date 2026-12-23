@@ -30,8 +30,39 @@ export interface SignalIndicator {
   value: string;
 }
 
+export interface MarketScan {
+  id: string;
+  coin: string;
+  symbol: string;
+  timeframe: '5m' | '15m' | '1h';
+  marketLabel: string;
+  status: 'ready' | 'blocked' | 'unavailable';
+  consensusSide: TradeSide;
+  consensusCount: number;
+  consensusTotal: number;
+  consensusRule: ConsensusRule;
+  upCents: number;
+  downCents: number;
+  lastSkipCode: string | null;
+  statusMessage: string;
+  endsAt: number;
+}
+
+export interface RiskGuardState {
+  dailyNetRealizedUsd: number;
+  dailyMaxLossUsd: number;
+  openPositions: number;
+  maxOpenPositions: number;
+  paperStakeUsd: number;
+  blocked: boolean;
+  blockReason: string | null;
+}
+
 export interface SignalsPayload {
   updatedAt: number;
+  coin: string;
+  symbol: string;
+  timeframe: '5m' | '15m' | '1h';
   btcPrice: number;
   priceToBeat: number;
   consensusSide: TradeSide;
@@ -55,6 +86,8 @@ export interface SignalsPayload {
     message: string;
     at: number;
   } | null;
+  scans: MarketScan[];
+  riskGuard: RiskGuardState | null;
 }
 
 export interface OrdersSummary {

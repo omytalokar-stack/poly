@@ -1,8 +1,14 @@
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, ArrowDownRight, Clock3, Hourglass } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
+import { MarketScansPanel } from '../components/MarketScansPanel';
 import { formatCountdown, formatDualStake, formatMoney } from '../utils/format';
-import type { CurrencyCode, OpenTrade, TradingMode } from '../types/trading';
+import type {
+  CurrencyCode,
+  OpenTrade,
+  SignalsPayload,
+  TradingMode,
+} from '../types/trading';
 
 interface HomeViewProps {
   openTrades: OpenTrade[];
@@ -10,6 +16,7 @@ interface HomeViewProps {
   mode: TradingMode;
   botRunning: boolean;
   loading: boolean;
+  signals: SignalsPayload | null;
 }
 
 export function HomeView({
@@ -18,6 +25,7 @@ export function HomeView({
   mode,
   botRunning,
   loading,
+  signals,
 }: HomeViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -75,6 +83,12 @@ export function HomeView({
         </div>
       </header>
 
+      <MarketScansPanel
+        scans={signals?.scans ?? []}
+        riskGuard={signals?.riskGuard ?? null}
+        currency={currency}
+      />
+
       {/* Main Content: ONLY Current Openings */}
       <section aria-label="Current open trades" className="flex flex-col gap-4 pt-1">
         {loading && visibleTrades.length === 0 ? (
@@ -97,7 +111,7 @@ export function HomeView({
                 : 'Bot paused — resume in Profile'}
             </p>
             <p className="mt-1.5 text-xs text-slate-500">
-              BTC Up or Down 5m
+              Scanning active coins and timeframes
             </p>
           </div>
         ) : (

@@ -7,15 +7,17 @@ import {
   ShieldAlert,
   Gauge,
 } from 'lucide-react';
-import { formatBtcPrice, formatRelativeTime } from '../utils/format';
-import type { SignalsPayload } from '../types/trading';
+import { MarketScansPanel } from '../components/MarketScansPanel';
+import { formatRelativeTime, formatSpotPrice } from '../utils/format';
+import type { CurrencyCode, SignalsPayload } from '../types/trading';
 
 interface SignalsViewProps {
   signals: SignalsPayload | null;
   loading: boolean;
+  currency: CurrencyCode;
 }
 
-export function SignalsView({ signals, loading }: SignalsViewProps) {
+export function SignalsView({ signals, loading, currency }: SignalsViewProps) {
   if (loading && !signals) {
     return (
       <div className="flex flex-col gap-4 px-4 pt-5 pb-28 md:gap-6 md:px-8 md:pt-8 md:pb-8">
@@ -42,13 +44,13 @@ export function SignalsView({ signals, loading }: SignalsViewProps) {
             Signals
           </h1>
           <p className="mt-0.5 text-xs font-medium text-slate-500">
-            BTC Spot{' '}
+            {signals.coin} Spot{' '}
             <span className="font-mono font-semibold tabular-nums text-slate-700">
-              {formatBtcPrice(signals.btcPrice)}
+            {formatSpotPrice(signals.btcPrice)}
             </span>{' '}
             · Beat{' '}
             <span className="font-mono tabular-nums text-slate-600">
-              {formatBtcPrice(signals.priceToBeat)}
+              {formatSpotPrice(signals.priceToBeat)}
             </span>
           </p>
         </div>
@@ -57,12 +59,18 @@ export function SignalsView({ signals, loading }: SignalsViewProps) {
         </span>
       </header>
 
+      <MarketScansPanel
+        scans={signals.scans}
+        riskGuard={signals.riskGuard}
+        currency={currency}
+      />
+
       {/* 1. 5m Consensus Meter */}
       <section className="surface-card flex flex-col gap-4 p-5">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-bold tracking-tight text-slate-900">
-              5m Consensus Meter
+              {signals.timeframe} Consensus Meter
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
               Target rule: {signals.consensusRule}/6 agreeing indicators

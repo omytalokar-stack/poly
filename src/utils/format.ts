@@ -68,3 +68,11 @@ export function formatBtcPrice(price: number): string {
     maximumFractionDigits: 2,
   })}`;
 }
+
+export function formatSpotPrice(price: number): string {
+  const fractionDigits = price >= 1000 ? 2 : price >= 1 ? 3 : 6;
+  return `$${price.toLocaleString('en-US', {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  })}`;
+}

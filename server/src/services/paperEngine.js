@@ -18,6 +18,83 @@ export function getIstDateKey(date = new Date()) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
+function getIstDayStart(date = new Date()) {
+  return new Date(`${getIstDateKey(date)}T00:00:00+05:30`);
+}
+
+function roundMoney(value) {
+  return Number(value.toFixed(2));
+}
+
+export function evaluateRiskGuards({
+  dailyNetRealizedUsd,
+  dailyMaxLossUsd,
+  openPositions,
+  maxOpenPositions,
+  coinCooldownActive,
+}) {
+  if (dailyNetRealizedUsd <= -dailyMaxLossUsd) {
+    return {
+      code: 'DAILY_LOSS_LIMIT_REACHED',
+      message: `Net realized loss reached the $${dailyMaxLossUsd.toFixed(2)} daily limit`,
+    };
+  }
+  if (openPositions >= maxOpenPositions) {
+    return {
+      code: 'MAX_OPEN_POSITIONS',
+      message: `Maximum of ${maxOpenPositions} concurrent paper positions reached`,
+    };
+  }
+  if (coinCooldownActive) {
+    return {
+      code: 'COIN_COOLDOWN',
+      message: 'This coin is cooling down after a recent loss',
+    };
+  }
+  return null;
+}
+
+async function getDailyNetRealizedUsd(now = new Date()) {
+  const [result] = await Order.aggregate([
+    { $match: { status: 'closed', closedAt: { $gte: getIstDayStart(now) } } },
+    { $group: { _id: null, netPnlUsd: { $sum: '$netPnlUsd' } } },
+  ]);
+  return roundMoney(result?.netPnlUsd || 0);
+}
+
+export async function getRiskGuardState(now = new Date()) {
+  const [dailyNetRealizedUsd, openPositions, botConfig] = await Promise.all([
+    getDailyNetRealizedUsd(now),
+    Order.countDocuments({ status: 'open' }),
+    getBotConfig(),
+  ]);
+  const block = evaluateRiskGuards({
+    dailyNetRealizedUsd,
+    dailyMaxLossUsd: config.dailyMaxLossUsd,
+    openPositions,
+    maxOpenPositions: config.maxOpenPositions,
+    coinCooldownActive: false,
+  });
+  return {
+    dailyNetRealizedUsd,
+    dailyMaxLossUsd: config.dailyMaxLossUsd,
+    openPositions,
+    maxOpenPositions: config.maxOpenPositions,
+    paperStakeUsd: botConfig.paperStakeUsd || config.paperStakeUsd,
+    blocked: block?.code === 'DAILY_LOSS_LIMIT_REACHED' || block?.code === 'MAX_OPEN_POSITIONS',
+    blockReason: block?.code || null,
+  };
+}
+
+export async function reconcileOpenPositionCount() {
+  const openPositionCount = await Order.countDocuments({ status: 'open' });
+  await BotConfig.updateOne(
+    { _id: 'singleton' },
+    { $set: { openPositionCount } },
+  );
+  return openPositionCount;
+}
+
 export function formatIstTime(date) {
   return new Intl.DateTimeFormat('en-IN', {
     timeZone: 'Asia/Kolkata',
@@ -48,6 +125,14 @@ export async function resetDailyCounters() {
       },
     },
   );
+  const botConfig = await getBotConfig();
+  if (botConfig.riskDateKey !== today) {
+    const dailyNetRealizedUsd = await getDailyNetRealizedUsd();
+    await BotConfig.updateOne(
+      { _id: 'singleton', riskDateKey: { $ne: today } },
+      { $set: { riskDateKey: today, dailyNetRealizedUsd } },
+    );
+  }
   return getBotConfig();
 }
 
@@ -108,27 +193,106 @@ export async function updateOpenTradePrices(marketSlug, upCents, downCents) {
   ]);
 }
 
+export async function updateOpenTradePricesBatch(prices) {
+  const operations = prices.flatMap(({ marketSlug, upCents, downCents }) => [
+    {
+      updateMany: {
+        filter: { status: 'open', marketSlug, side: 'UP' },
+        update: { $set: { currentCents: upCents } },
+      },
+    },
+    {
+      updateMany: {
+        filter: { status: 'open', marketSlug, side: 'DOWN' },
+        update: { $set: { currentCents: downCents } },
+      },
+    },
+  ]);
+  if (operations.length) await Order.bulkWrite(operations, { ordered: false });
+}
+
 export async function openPaperTrade(context, botConfig) {
   botConfig ||= await getBotConfig();
   const stakeUsd = botConfig.paperStakeUsd || config.paperStakeUsd;
+  const now = new Date();
+  const coin = String(context.market.coin || 'BTC').toUpperCase();
+  const recentLossCoinFilter = coin === 'BTC'
+    ? {
+        $or: [
+          { coin },
+          { coin: { $exists: false }, marketSlug: /^btc-updown-5m-/i },
+        ],
+      }
+    : { coin };
+  const [dailyNetRealizedUsd, openPositions, recentCoinLoss] = await Promise.all([
+    getDailyNetRealizedUsd(now),
+    Order.countDocuments({ status: 'open' }),
+    Order.findOne({
+      ...recentLossCoinFilter,
+      status: 'closed',
+      outcome: 'loss',
+      closedAt: { $gte: new Date(now.getTime() - config.coinCooldownMs) },
+    })
+      .select('_id')
+      .lean(),
+  ]);
+  const riskBlock = evaluateRiskGuards({
+    dailyNetRealizedUsd,
+    dailyMaxLossUsd: config.dailyMaxLossUsd,
+    openPositions,
+    maxOpenPositions: config.maxOpenPositions,
+    coinCooldownActive: Boolean(recentCoinLoss),
+  });
+  if (riskBlock) return { opened: false, ...riskBlock };
+
   const reservedConfig = await BotConfig.findOneAndUpdate(
     {
       _id: 'singleton',
       running: true,
       paperCashUsd: { $gte: stakeUsd },
-      $or: [{ circuitBreakerUntil: null }, { circuitBreakerUntil: { $lte: new Date() } }],
+      riskDateKey: getIstDateKey(now),
+      dailyNetRealizedUsd: { $gt: -config.dailyMaxLossUsd },
+      $and: [
+        { $or: [{ circuitBreakerUntil: null }, { circuitBreakerUntil: { $lte: now } }] },
+        {
+          $or: [
+            { openPositionCount: { $lt: config.maxOpenPositions } },
+            { openPositionCount: { $exists: false } },
+          ],
+        },
+      ],
     },
-    { $inc: { paperCashUsd: -stakeUsd } },
+    { $inc: { paperCashUsd: -stakeUsd, openPositionCount: 1 } },
     { new: true },
   );
   if (!reservedConfig) {
+    const currentConfig = await getBotConfig();
+    if (
+      currentConfig.riskDateKey === getIstDateKey(now) &&
+      currentConfig.dailyNetRealizedUsd <= -config.dailyMaxLossUsd
+    ) {
+      return {
+        opened: false,
+        reason: 'DAILY_LOSS_LIMIT_REACHED',
+        message: `Net realized loss reached the $${config.dailyMaxLossUsd.toFixed(2)} daily limit`,
+      };
+    }
+    if ((currentConfig.openPositionCount || 0) >= config.maxOpenPositions) {
+      return {
+        opened: false,
+        reason: 'MAX_OPEN_POSITIONS',
+        message: `Maximum of ${config.maxOpenPositions} concurrent paper positions reached`,
+      };
+    }
     return { opened: false, reason: 'INSUFFICIENT_PAPER_BALANCE', message: 'Paper balance is too low or the circuit breaker is active' };
   }
 
-  const openedAt = new Date();
+  const openedAt = now;
   const orderData = {
     market: context.market.question,
     marketSlug: context.market.slug,
+    coin,
+    timeframe: context.market.timeframe || '5m',
     roundStartAt: new Date(context.market.startsAt),
     endsAt: new Date(context.market.endsAt),
     priceToBeat: context.priceToBeat,
@@ -141,7 +305,7 @@ export async function openPaperTrade(context, botConfig) {
     netPnlUsd: 0,
     status: 'open',
     outcome: null,
-    basis: `5m: ${context.consensusCount}/6 ${context.side} · 1m Vol: ${context.volumeRatio.toFixed(2)}x · Wick: ${Math.round(context.wickPct)}%`,
+    basis: `${context.market.timeframe || '5m'}: ${context.consensusCount}/6 ${context.side} · 1m Vol: ${context.volumeRatio.toFixed(2)}x · Wick: ${Math.round(context.wickPct)}%`,
     openedAt,
   };
 
@@ -149,7 +313,10 @@ export async function openPaperTrade(context, botConfig) {
     await Order.create(orderData);
     return { opened: true };
   } catch (error) {
-    await BotConfig.updateOne({ _id: 'singleton' }, { $inc: { paperCashUsd: stakeUsd } });
+    await BotConfig.updateOne(
+      { _id: 'singleton' },
+      { $inc: { paperCashUsd: stakeUsd, openPositionCount: -1 } },
+    );
     if (error?.code === 11000) {
       return { opened: false, reason: 'ROUND_ALREADY_TRADED', message: 'A paper trade already exists for this 5-minute market' };
     }
@@ -157,8 +324,11 @@ export async function openPaperTrade(context, botConfig) {
   }
 }
 
-export async function settleDueTrades(finalBtcPrice) {
-  if (!Number.isFinite(finalBtcPrice) || finalBtcPrice <= 0) return [];
+export async function settleDueTrades(finalPrices) {
+  const getFinalPrice = (coin) =>
+    typeof finalPrices === 'number'
+      ? finalPrices
+      : Number(finalPrices?.[coin] ?? finalPrices?.BTC);
   const dueOrders = await Order.find({
     status: 'open',
     endsAt: { $lte: new Date() },
@@ -166,7 +336,9 @@ export async function settleDueTrades(finalBtcPrice) {
   const settled = [];
 
   for (const order of dueOrders) {
-    const isUp = finalBtcPrice >= order.priceToBeat;
+    const finalPrice = getFinalPrice(order.coin || 'BTC');
+    if (!Number.isFinite(finalPrice) || finalPrice <= 0) continue;
+    const isUp = finalPrice >= order.priceToBeat;
     const won = (order.side === 'UP' && isUp) || (order.side === 'DOWN' && !isUp);
     const payoutUsd = won ? order.sharesQty : 0;
     const pnlUsd = Number((payoutUsd - order.stakeUsd).toFixed(2));
@@ -188,8 +360,22 @@ export async function settleDueTrades(finalBtcPrice) {
     await BotConfig.updateOne(
       { _id: 'singleton' },
       won
-        ? { $inc: { paperCashUsd: payoutUsd }, $set: { consecutiveLosses: 0 } }
-        : { $inc: { paperCashUsd: payoutUsd, consecutiveLosses: 1 } },
+        ? {
+            $inc: {
+              paperCashUsd: payoutUsd,
+              openPositionCount: -1,
+              dailyNetRealizedUsd: pnlUsd,
+            },
+            $set: { consecutiveLosses: 0 },
+          }
+        : {
+            $inc: {
+              paperCashUsd: payoutUsd,
+              openPositionCount: -1,
+              consecutiveLosses: 1,
+              dailyNetRealizedUsd: pnlUsd,
+            },
+          },
     );
     if (!won) {
       const current = await getBotConfig();

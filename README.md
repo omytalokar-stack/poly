@@ -1,6 +1,6 @@
 # money
 
-Mobile-first React/Vite dashboard and Node.js API for BTC Up/Down 5-minute Polymarket markets. The backend is paper-trading only; it does not sign, submit, or manage live orders.
+Mobile-first React/Vite dashboard and Node.js API for multi-coin, multi-timeframe Polymarket crypto Up/Down markets. The backend is paper-trading only; it does not sign, submit, or manage live orders.
 
 ## Frontend
 
@@ -35,7 +35,7 @@ Use `npm start` for production. Configure `CORS_ORIGIN` as a comma-separated all
 
 Run `npm test` from `server/` for the analyzer and in-memory buffer tests.
 
-The API reads public Binance BTCUSDT klines/order-book data and discovers active BTC 5-minute markets and quotes from Polymarket Gamma/CLOB. Analysis keeps only the latest 30 one-minute and 30 five-minute candles in memory. It never writes raw candles or order books to MongoDB.
+The API discovers active BTC, ETH, SOL, XRP, DOGE, BNB, ZEC, and HYPE Up/Down markets at 5-minute, 15-minute, and 1-hour intervals, then scans those with available Binance or Bybit spot data. Analysis keeps at most the latest 30 candles per symbol and interval (1m, 5m, 15m, and 1h) in memory; raw candles and order books are never written to MongoDB. Entries remain paper-only and are guarded by a configurable daily net realized-loss limit, concurrent-position cap, and per-coin cooldown after losses.
 
 ### API contract
 
@@ -65,7 +65,7 @@ JSON errors use `{ "error": "..." }`. The frontend displays that message for fai
 - `BotConfig` is a singleton with the paper balance and strategy settings.
 - A `node-cron` job stores the daily fund at 10:00 PM `Asia/Kolkata`.
 
-These are application-level collection caps rather than MongoDB capped collections: open orders must be updated in place as their prices change, and TTL cleanup must delete skip records. The engine pauses after three consecutive paper losses for a one-hour cooldown. A paper balance and stake default to USD 100 and USD 5, configurable through `STARTING_BALANCE_USD` and `PAPER_STAKE_USD`.
+These are application-level collection caps rather than MongoDB capped collections: open orders must be updated in place as their prices change, and TTL cleanup must delete skip records. The engine pauses after three consecutive paper losses for a one-hour cooldown. A paper balance and stake default to USD 100 and USD 5, configurable through `STARTING_BALANCE_USD` and `PAPER_STAKE_USD`. Risk defaults are a USD 15 IST-day net realized-loss cap, three concurrent open positions, and a 15-minute cooldown for a coin after a loss; configure them with `DAILY_MAX_LOSS_USD`, `MAX_OPEN_POSITIONS`, and `COIN_COOLDOWN_MS`.
 
 ## Security and deployment notes
 

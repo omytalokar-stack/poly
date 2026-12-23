@@ -36,5 +36,13 @@ class CandleBuffer {
   }
 }
 
-export const candles1m = new CandleBuffer();
-export const candles5m = new CandleBuffer();
+const buffers = new Map();
+
+export function getCandleBuffer(symbol, interval) {
+  const key = `${symbol}:${interval}`;
+  if (!buffers.has(key)) buffers.set(key, new CandleBuffer());
+  return buffers.get(key);
+}
+
+export const candles1m = getCandleBuffer('BTCUSDT', '1m');
+export const candles5m = getCandleBuffer('BTCUSDT', '5m');

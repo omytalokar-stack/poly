@@ -5,6 +5,11 @@ function positiveNumber(name, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function positiveInteger(name, fallback) {
+  const parsed = Number(process.env[name]);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 export const config = {
   port: Number(process.env.PORT) || 5000,
   mongoUri: process.env.MONGODB_URI || '',
@@ -14,6 +19,9 @@ export const config = {
     .filter(Boolean),
   startingBalanceUsd: positiveNumber('STARTING_BALANCE_USD', 100),
   paperStakeUsd: positiveNumber('PAPER_STAKE_USD', 5),
+  dailyMaxLossUsd: positiveNumber('DAILY_MAX_LOSS_USD', 15),
+  maxOpenPositions: positiveInteger('MAX_OPEN_POSITIONS', 3),
+  coinCooldownMs: positiveInteger('COIN_COOLDOWN_MS', 15 * 60 * 1000),
   analysisIntervalMs: 5000,
   maxOrders: 5000,
   maxSnapshots: 400,

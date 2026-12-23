@@ -7,7 +7,10 @@ import { DailySnapshot } from './models/DailySnapshot.js';
 import { Order } from './models/Order.js';
 import { SkipLog } from './models/SkipLog.js';
 import { startAnalysisLoop, stopAnalysisLoop } from './services/analysisLoop.js';
-import { takeDailySnapshot } from './services/paperEngine.js';
+import {
+  reconcileOpenPositionCount,
+  takeDailySnapshot,
+} from './services/paperEngine.js';
 
 mongoose.set('bufferCommands', false);
 mongoose.set('strictQuery', true);
@@ -35,6 +38,7 @@ async function initialize() {
     BotConfig.createIndexes(),
   ]);
   await getBotConfig();
+  await reconcileOpenPositionCount();
   startAnalysisLoop();
 
   snapshotJob = cron.schedule(

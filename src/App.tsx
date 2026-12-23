@@ -75,8 +75,12 @@ export default function App() {
   const refreshLiveSlice = useCallback(async () => {
     try {
       if (activeTab === 'home') {
-        const trades = await fetchOpenTrades();
+        const [trades, nextSignals] = await Promise.all([
+          fetchOpenTrades(),
+          fetchSignals(),
+        ]);
         setOpenTrades(trades);
+        setSignals(nextSignals);
       } else if (activeTab === 'signals') {
         const nextSignals = await fetchSignals();
         setSignals(nextSignals);
@@ -276,11 +280,16 @@ export default function App() {
                 mode={mode}
                 botRunning={botRunning}
                 loading={initialLoading}
+                signals={signals}
               />
             )}
 
             {activeTab === 'signals' && (
-              <SignalsView signals={signals} loading={initialLoading} />
+              <SignalsView
+                signals={signals}
+                loading={initialLoading}
+                currency={currency}
+              />
             )}
 
             {activeTab === 'orders' && !showHistory && (

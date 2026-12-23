@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  fetchActiveMarkets,
   fetchActiveMarket,
   fetchBinanceSnapshot,
+  fetchMarketSnapshots,
   fetchMarketOdds,
   getPublicConnectionStates,
   probeClobHealth,
@@ -242,6 +244,70 @@ test('Gamma reports market-selection counts when an active market has no token p
     /records=1, matching=1, active=1, tokenPairs=0, futureEnd=0/,
   );
   assert.ok(errorLogs.some((line) => line.includes('tokenPairs=0')));
+});
+
+test('Gamma discovers supported coins across 5m, 15m, and 1h markets', async (t) => {
+  const now = Date.now();
+  const fixtures = [
+    { coin: 'Bitcoin', symbol: 'btc', timeframe: '5m', duration: 5 * 60_000 },
+    { coin: 'Ethereum', symbol: 'eth', timeframe: '15m', duration: 15 * 60_000 },
+    { coin: 'Solana', symbol: 'sol', timeframe: '1h', duration: 60 * 60_000 },
+  ];
+  globalThis.fetch = async (url) => {
+    const address = String(url);
+    if (!address.includes('/markets?')) throw new Error(`Unexpected request: ${address}`);
+    const offset = Number(new URL(address).searchParams.get('offset'));
+    if (offset !== 0) return jsonResponse([]);
+    return jsonResponse(
+      fixtures.map((fixture) => ({
+        question: `${fixture.coin} Up or Down ${fixture.timeframe}`,
+        slug: `${fixture.symbol}-updown-${fixture.timeframe}-${Math.floor(now / 1000)}`,
+        active: true,
+        closed: false,
+        outcomes: ['Up', 'Down'],
+        clobTokenIds: [`${fixture.symbol}-up`, `${fixture.symbol}-down`],
+        startDate: new Date(now - 30_000).toISOString(),
+        endDate: new Date(now + fixture.duration).toISOString(),
+      })),
+    );
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const markets = await fetchActiveMarkets(true);
+  assert.deepEqual(
+    markets.map(({ coin, timeframe }) => `${coin}:${timeframe}`).sort(),
+    ['BTC:5m', 'ETH:15m', 'SOL:1h'],
+  );
+  assert.equal(markets.find((market) => market.coin === 'ETH').upTokenId, 'eth-up');
+});
+
+test('market snapshots keep symbols and timeframe candles isolated', async (t) => {
+  const originalDateNow = Date.now;
+  Date.now = () => originalDateNow() + 10 * 60 * 1000;
+  const requestedUrls = [];
+  globalThis.fetch = async (url) => {
+    const address = String(url);
+    requestedUrls.push(address);
+    if (address.startsWith(primary)) return mockMarketResponse(address);
+    throw new Error(`Unexpected request: ${address}`);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    Date.now = originalDateNow;
+  });
+
+  const { snapshots, failures } = await fetchMarketSnapshots([
+    { symbol: 'ETHUSDT', timeframe: '15m' },
+  ]);
+  assert.equal(failures.length, 0);
+  const snapshot = snapshots.get('ETHUSDT:15m');
+  assert.equal(snapshot.symbol, 'ETHUSDT');
+  assert.equal(snapshot.candles1m.length, 30);
+  assert.equal(snapshot.candlesByTimeframe['15m'].length, 30);
+  assert.ok(requestedUrls.some((url) => url.includes('symbol=ETHUSDT&interval=15m')));
+  assert.ok(requestedUrls.every((url) => url.includes('symbol=ETHUSDT')));
 });
 
 test('CLOB odds requests set healthy status and aggregate latency', async (t) => {

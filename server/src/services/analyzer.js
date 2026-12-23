@@ -68,6 +68,9 @@ function makeIndicator(id, name, vote, value) {
 export function createUnavailableSignals(now = Date.now(), consensusRule = 5, lastSkip = null) {
   return {
     updatedAt: now,
+    coin: 'BTC',
+    symbol: 'BTCUSDT',
+    timeframe: '5m',
     btcPrice: 0,
     priceToBeat: 0,
     consensusSide: 'UP',
@@ -89,23 +92,37 @@ export function createUnavailableSignals(now = Date.now(), consensusRule = 5, la
     },
     odds: { upCents: 0, downCents: 0, spreadCents: 0, marketLabel: 'BTC Up or Down 5m' },
     lastSkip,
+    scans: [],
+    riskGuard: null,
   };
 }
 
-export function evaluateSignals({ market, odds, candles1m, candles5m, bids, asks }, botConfig, now = Date.now()) {
+export function evaluateSignals(
+  { market, odds, candles1m, candles5m, candlesByTimeframe, bids, asks },
+  botConfig,
+  now = Date.now(),
+) {
+  const timeframe = market?.timeframe || '5m';
+  const consensusCandles =
+    candlesByTimeframe?.[timeframe] || candles5m || [];
   const closed1m = candles1m.filter((candle) => candle.closeTime < now);
-  const closes5m = candles5m.map((candle) => candle.close);
+  const closes5m = consensusCandles.map((candle) => candle.close);
   const current1m = closed1m[closed1m.length - 1];
-  const current5m = candles5m.find(
+  const current5m = consensusCandles.find(
     (candle) => candle.openTime <= now && candle.closeTime >= now,
-  ) || candles5m[candles5m.length - 1];
+  ) || consensusCandles[consensusCandles.length - 1];
   const roundCandle = market
-    ? candles5m.find((candle) => Math.abs(candle.openTime - market.startsAt) < 60_000)
+    ? consensusCandles.find((candle) => Math.abs(candle.openTime - market.startsAt) < 60_000)
     : null;
 
   if (closes5m.length < 21 || closed1m.length < 21 || !current5m || !market || !odds) {
     return {
-      payload: createUnavailableSignals(now, botConfig.minConsensusVotes),
+      payload: {
+        ...createUnavailableSignals(now, botConfig.minConsensusVotes),
+        coin: market?.coin || 'BTC',
+        symbol: market?.symbol || 'BTCUSDT',
+        timeframe,
+      },
       context: null,
       skip: { code: 'INSUFFICIENT_MARKET_DATA', message: 'Waiting for 21 completed candles and live market odds' },
     };
@@ -117,8 +134,10 @@ export function evaluateSignals({ market, odds, candles1m, candles5m, bids, asks
   const currentEma21 = ema21[ema21.length - 1];
   const rsi = calculateRsi(closes5m, 14);
   const priceToBeat = (roundCandle || current5m).open;
-  const btcPrice = candles1m[candles1m.length - 1]?.close || current1m.close;
-  const gap = btcPrice - priceToBeat;
+  const spotPrice = candles1m[candles1m.length - 1]?.close || current1m.close;
+  const gap = spotPrice - priceToBeat;
+  const gapThreshold = Math.max(Math.abs(priceToBeat) * 0.00025, 0.000001);
+  const gapPrecision = priceToBeat < 1 ? 6 : priceToBeat < 100 ? 3 : 2;
   const totalVolume = candles1m.reduce((sum, candle) => sum + candle.volume, 0);
   const vwap = totalVolume > 0
     ? candles1m.reduce(
@@ -139,8 +158,8 @@ export function evaluateSignals({ market, odds, candles1m, candles5m, bids, asks
     makeIndicator(
       'vwap',
       'VWAP',
-      vwap === null ? 'NEUTRAL' : btcPrice > vwap ? 'UP' : btcPrice < vwap ? 'DOWN' : 'NEUTRAL',
-      vwap === null ? 'Unavailable' : btcPrice >= vwap ? 'Above' : 'Below',
+      vwap === null ? 'NEUTRAL' : spotPrice > vwap ? 'UP' : spotPrice < vwap ? 'DOWN' : 'NEUTRAL',
+      vwap === null ? 'Unavailable' : spotPrice >= vwap ? 'Above' : 'Below',
     ),
     makeIndicator(
       'rsi',
@@ -151,8 +170,8 @@ export function evaluateSignals({ market, odds, candles1m, candles5m, bids, asks
     makeIndicator(
       'gap',
       'Price-to-Beat Gap',
-      gap >= 25 ? 'UP' : gap <= -25 ? 'DOWN' : 'NEUTRAL',
-      `${gap >= 0 ? '+' : ''}$${gap.toFixed(2)}`,
+      gap >= gapThreshold ? 'UP' : gap <= -gapThreshold ? 'DOWN' : 'NEUTRAL',
+      `${gap >= 0 ? '+' : ''}$${gap.toFixed(gapPrecision)}`,
     ),
     makeIndicator(
       'orderbook',
@@ -203,7 +222,10 @@ export function evaluateSignals({ market, odds, candles1m, candles5m, bids, asks
   return {
     payload: {
       updatedAt: now,
-      btcPrice,
+      coin: market.coin || 'BTC',
+      symbol: market.symbol || 'BTCUSDT',
+      timeframe,
+      btcPrice: spotPrice,
       priceToBeat,
       consensusSide,
       consensusCount,
@@ -238,6 +260,8 @@ export function evaluateSignals({ market, odds, candles1m, candles5m, bids, asks
         marketLabel: market.question,
       },
       lastSkip: null,
+      scans: [],
+      riskGuard: null,
     },
     context: {
       market,

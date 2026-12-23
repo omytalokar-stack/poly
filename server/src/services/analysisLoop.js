@@ -1,26 +1,28 @@
 import { BotConfig, getBotConfig } from '../models/BotConfig.js';
+import { Order } from '../models/Order.js';
+import { config } from '../config.js';
 import { createUnavailableSignals, evaluateSignals } from './analyzer.js';
 import {
-  fetchActiveMarket,
-  fetchBinanceSnapshot,
+  fetchActiveMarkets,
   fetchMarketOdds,
+  fetchMarketSnapshots,
   probeClobHealth,
 } from './marketData.js';
 import {
   getLatestSkip,
+  getRiskGuardState,
   openPaperTrade,
   recordSkip,
   resetDailyCounters,
   settleDueTrades,
-  updateOpenTradePrices,
+  updateOpenTradePricesBatch,
 } from './paperEngine.js';
-import { Order } from '../models/Order.js';
-import { config } from '../config.js';
 
 let latestPayload = null;
 let interval = null;
 let tickRunning = false;
 let lastTickAt = 0;
+const recordedMarketSkips = new Map();
 
 function skipSummary(record) {
   if (!record) return null;
@@ -31,9 +33,52 @@ function skipSummary(record) {
   };
 }
 
+function marketKey(market) {
+  return `${market.symbol}:${market.timeframe}`;
+}
+
+function marketScan(market, result, status, errorMessage = '') {
+  const payload = result?.payload;
+  return {
+    id: market.slug,
+    coin: market.coin,
+    symbol: market.symbol,
+    timeframe: market.timeframe,
+    marketLabel: market.question,
+    status,
+    consensusSide: payload?.consensusSide || 'UP',
+    consensusCount: payload?.consensusCount || 0,
+    consensusTotal: payload?.consensusTotal || 6,
+    consensusRule: payload?.consensusRule || 5,
+    upCents: payload?.odds.upCents || 0,
+    downCents: payload?.odds.downCents || 0,
+    lastSkipCode: result?.skip?.code || (errorMessage ? 'MARKET_DATA_UNAVAILABLE' : null),
+    statusMessage: result?.skip?.message || errorMessage,
+    endsAt: market.endsAt,
+  };
+}
+
+async function recordMarketSkipOnce(market, code, message) {
+  const key = `${market?.slug || 'global'}:${code}`;
+  if (recordedMarketSkips.has(key)) return;
+  recordedMarketSkips.set(key, Date.now());
+  if (recordedMarketSkips.size > 5000) {
+    const oldestKey = recordedMarketSkips.keys().next().value;
+    recordedMarketSkips.delete(oldestKey);
+  }
+  await recordSkip(code, message, market?.slug || '');
+}
+
+function symbolForCoin(coin) {
+  return `${String(coin || 'BTC').toUpperCase()}USDT`;
+}
+
 export async function getLatestAnalysis() {
-  const botConfig = await getBotConfig();
-  const latestSkip = await getLatestSkip();
+  const [botConfig, latestSkip, riskGuard] = await Promise.all([
+    getBotConfig(),
+    getLatestSkip(),
+    getRiskGuardState(),
+  ]);
   if (!latestPayload) {
     latestPayload = createUnavailableSignals(
       Date.now(),
@@ -41,7 +86,11 @@ export async function getLatestAnalysis() {
       skipSummary(latestSkip),
     );
   }
-  return { ...latestPayload, lastSkip: skipSummary(latestSkip) };
+  return {
+    ...latestPayload,
+    lastSkip: skipSummary(latestSkip),
+    riskGuard,
+  };
 }
 
 export async function runAnalysisTick() {
@@ -53,64 +102,155 @@ export async function runAnalysisTick() {
   });
   try {
     const botConfig = await resetDailyCounters();
-    const [binanceResult, marketResult] = await Promise.allSettled([
-      fetchBinanceSnapshot(),
-      fetchActiveMarket(),
-    ]);
-
-    const binance = binanceResult.status === 'fulfilled' ? binanceResult.value : null;
-    const market = marketResult.status === 'fulfilled' ? marketResult.value : null;
-    if (binance) {
-      const currentPrice = binance.candles1m[binance.candles1m.length - 1]?.close;
-      if (currentPrice) await settleDueTrades(currentPrice);
-    }
-
-    if (!binance || !market) {
-      const failures = [];
-      if (!binance) failures.push(`Binance: ${binanceResult.reason.message}`);
-      if (!market) failures.push(`Gamma: ${marketResult.reason.message}`);
-      const code = !binance ? 'MARKET_DATA_UNAVAILABLE' : 'MARKET_NOT_FOUND';
-      await recordSkip(code, failures.join(' · '));
+    let markets;
+    try {
+      markets = await fetchActiveMarkets();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Market discovery failed';
+      await recordMarketSkipOnce(null, 'MARKET_NOT_FOUND', message);
       latestPayload = {
         ...createUnavailableSignals(Date.now(), botConfig.minConsensusVotes),
-        lastSkip: null,
+        scans: [],
+        riskGuard: await getRiskGuardState(),
       };
       return;
     }
 
-    const odds = await fetchMarketOdds(market);
-    await updateOpenTradePrices(market.slug, odds.upCents, odds.downCents);
-    const result = evaluateSignals(
-      {
-        market,
-        odds,
-        candles1m: binance.candles1m,
-        candles5m: binance.candles5m,
-        bids: binance.bids,
-        asks: binance.asks,
-      },
-      botConfig,
-    );
-
-    await BotConfig.updateOne({ _id: 'singleton' }, { $inc: { signalsEvaluatedToday: 1 } });
-    latestPayload = result.payload;
-
-    if (result.skip) {
-      await recordSkip(result.skip.code, result.skip.message, market.slug);
-      if (result.skip.code === 'TRAP_DETECTED') {
-        await BotConfig.updateOne({ _id: 'singleton' }, { $inc: { trapsBlockedToday: 1 } });
-      }
+    if (!markets.length) {
+      await recordMarketSkipOnce(
+        null,
+        'MARKET_NOT_FOUND',
+        'No active supported crypto Up or Down markets are available',
+      );
+      latestPayload = {
+        ...createUnavailableSignals(Date.now(), botConfig.minConsensusVotes),
+        scans: [],
+        riskGuard: await getRiskGuardState(),
+      };
       return;
     }
 
-    if (!botConfig.running) return;
-    const existing = await Order.exists({ marketSlug: market.slug });
-    if (existing) return;
-
-    const opened = await openPaperTrade(result.context, botConfig);
-    if (!opened.opened && opened.reason) {
-      await recordSkip(opened.reason, opened.message, market.slug);
+    const openOrders = await Order.find({ status: 'open' })
+      .select('coin timeframe')
+      .lean();
+    const marketDataRequests = [
+      ...markets,
+      ...openOrders.map((order) => ({
+        coin: order.coin || 'BTC',
+        symbol: symbolForCoin(order.coin),
+        timeframe: order.timeframe || '5m',
+      })),
+    ];
+    const { snapshots } = await fetchMarketSnapshots(marketDataRequests);
+    const finalPrices = {};
+    for (const order of openOrders) {
+      const coin = String(order.coin || 'BTC').toUpperCase();
+      const snapshot = snapshots.get(`${symbolForCoin(coin)}:${order.timeframe || '5m'}`);
+      const price = snapshot?.candles1m.at(-1)?.close;
+      if (Number.isFinite(price)) finalPrices[coin] = price;
     }
+    await settleDueTrades(finalPrices);
+
+    const evaluations = await Promise.all(
+      markets.map(async (market) => {
+        const snapshot = snapshots.get(marketKey(market));
+        if (!snapshot) {
+          return {
+            market,
+            result: null,
+            errorMessage: 'No matching Binance/Bybit spot snapshot is available',
+          };
+        }
+        try {
+          const odds = await fetchMarketOdds(market);
+          const result = evaluateSignals(
+            {
+              market,
+              odds,
+              candles1m: snapshot.candles1m,
+              candlesByTimeframe: snapshot.candlesByTimeframe,
+              bids: snapshot.bids,
+              asks: snapshot.asks,
+            },
+            botConfig,
+          );
+          return { market, result };
+        } catch (error) {
+          return {
+            market,
+            result: null,
+            errorMessage: error instanceof Error ? error.message : 'Signal evaluation failed',
+          };
+        }
+      }),
+    );
+
+    const priceUpdates = evaluations
+      .filter((entry) => entry.result)
+      .map(({ market, result }) => ({
+        marketSlug: market.slug,
+        upCents: result.payload.odds.upCents,
+        downCents: result.payload.odds.downCents,
+      }));
+    await updateOpenTradePricesBatch(priceUpdates);
+
+    const successfulEvaluations = evaluations.filter((entry) => entry.result);
+    if (successfulEvaluations.length) {
+      await BotConfig.updateOne(
+        { _id: 'singleton' },
+        {
+          $inc: {
+            signalsEvaluatedToday: successfulEvaluations.length,
+            trapsBlockedToday: successfulEvaluations.filter(
+              ({ result }) => result.skip?.code === 'TRAP_DETECTED',
+            ).length,
+          },
+        },
+      );
+    }
+
+    for (const entry of evaluations) {
+      if (entry.errorMessage) {
+        await recordMarketSkipOnce(
+          entry.market,
+          'MARKET_DATA_UNAVAILABLE',
+          entry.errorMessage,
+        );
+      } else if (entry.result?.skip) {
+        await recordMarketSkipOnce(
+          entry.market,
+          entry.result.skip.code,
+          entry.result.skip.message,
+        );
+      }
+    }
+
+    if (botConfig.running) {
+      for (const { market, result } of successfulEvaluations) {
+        if (result.skip || !result.context) continue;
+        const existing = await Order.exists({ marketSlug: market.slug });
+        if (existing) continue;
+        const opened = await openPaperTrade(result.context, botConfig);
+        if (!opened.opened && opened.reason) {
+          await recordMarketSkipOnce(market, opened.reason, opened.message);
+        }
+      }
+    }
+
+    const primary =
+      successfulEvaluations.find(
+        ({ market }) => market.coin === 'BTC' && market.timeframe === '5m',
+      ) || successfulEvaluations[0];
+    const scans = evaluations.map(({ market, result, errorMessage }) =>
+      marketScan(market, result, errorMessage ? 'unavailable' : result.skip ? 'blocked' : 'ready', errorMessage),
+    );
+    latestPayload = {
+      ...(primary?.result?.payload ||
+        createUnavailableSignals(Date.now(), botConfig.minConsensusVotes)),
+      updatedAt: Date.now(),
+      scans,
+      riskGuard: await getRiskGuardState(),
+    };
   } catch (error) {
     console.error('[analysis] Tick failed:', error);
     try {

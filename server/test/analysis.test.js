@@ -83,6 +83,26 @@ test('signals pass only when consensus, direction, volume, trap and odds gates p
   assert.equal(result.skip, null);
 });
 
+test('signals use the matching timeframe candles while retaining the 1m confirmation gate', () => {
+  const now = Date.now();
+  const input = makeAnalysisInput(now);
+  input.market.coin = 'ETH';
+  input.market.symbol = 'ETHUSDT';
+  input.market.timeframe = '15m';
+  const result = evaluateSignals(
+    {
+      ...input,
+      candlesByTimeframe: { '15m': input.candles5m },
+    },
+    settings,
+    now,
+  );
+  assert.equal(result.payload.coin, 'ETH');
+  assert.equal(result.payload.timeframe, '15m');
+  assert.equal(result.payload.indicators.length, 6);
+  assert.equal(result.payload.confirmationGate.directionMatch.passed, true);
+});
+
 test('low one-minute volume produces the explicit fakeout skip reason', () => {
   const now = Date.now();
   const result = evaluateSignals(makeAnalysisInput(now, { volume: 100 }), settings, now);

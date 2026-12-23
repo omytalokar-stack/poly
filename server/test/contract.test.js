@@ -45,6 +45,8 @@ test('Mongo models cover the required paper trading and daily snapshot data', ()
     'basis',
     'priceToBeat',
     'endsAt',
+    'coin',
+    'timeframe',
   ]) {
     assert.ok(Order.schema.path(field), `Order.${field} exists`);
   }
@@ -52,4 +54,7 @@ test('Mongo models cover the required paper trading and daily snapshot data', ()
   assert.ok(DailySnapshot.schema.path('availableFundUsd'));
   assert.ok(BotConfig.schema.path('minConsensusVotes'));
   assert.ok(BotConfig.schema.path('pollingIntervalMs'));
+  assert.ok(BotConfig.schema.path('openPositionCount'));
+  assert.ok(BotConfig.schema.path('dailyNetRealizedUsd'));
+  assert.ok(BotConfig.schema.path('riskDateKey'));
 });

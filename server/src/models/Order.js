@@ -4,6 +4,8 @@ const orderSchema = new mongoose.Schema(
   {
     market: { type: String, required: true, maxlength: 120 },
     marketSlug: { type: String, required: true, maxlength: 180 },
+    coin: { type: String, uppercase: true, maxlength: 12, default: 'BTC' },
+    timeframe: { type: String, enum: ['5m', '15m', '1h'], default: '5m' },
     roundStartAt: { type: Date, required: true },
     endsAt: { type: Date, required: true },
     priceToBeat: { type: Number, required: true },
@@ -25,6 +27,7 @@ const orderSchema = new mongoose.Schema(
 
 orderSchema.index({ status: 1, endsAt: 1 });
 orderSchema.index({ outcome: 1, closedAt: -1 });
+orderSchema.index({ coin: 1, outcome: 1, closedAt: -1 });
 orderSchema.index({ marketSlug: 1 }, { unique: true });
 
 export const Order = mongoose.model('Order', orderSchema);

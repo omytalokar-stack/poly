@@ -55,7 +55,7 @@ function orderPayload(order) {
   return {
     id: String(order._id),
     market: order.market,
-    windowLabel: 'Current 5m round',
+    windowLabel: `Current ${order.timeframe || '5m'} round`,
     side: order.side,
     entryCents: order.entryCents,
     currentCents: order.currentCents,

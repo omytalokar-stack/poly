@@ -1,4 +1,4 @@
-import { candles1m, candles5m } from './candleBuffer.js';
+import { getCandleBuffer } from './candleBuffer.js';
 
 const BINANCE_BASES = [
   'https://data-api.binance.vision',
@@ -11,11 +11,31 @@ const REQUEST_TIMEOUT_MS = 8000;
 const BINANCE_COOLDOWN_MIN_MS = 2 * 60 * 1000;
 const BINANCE_COOLDOWN_MAX_MS = 5 * 60 * 1000;
 const CLOB_HEALTH_INTERVAL_MS = 60 * 1000;
+const ACTIVE_MARKETS_CACHE_MS = 15 * 1000;
+const MARKET_PAGE_SIZE = 100;
+const MAX_MARKET_PAGES = 5;
+const MAX_SCANNED_MARKETS = 24;
+const TIMEFRAMES = {
+  '5m': { binance: '5m', bybit: '5', minutes: 5 },
+  '15m': { binance: '15m', bybit: '15', minutes: 15 },
+  '1h': { binance: '1h', bybit: '60', minutes: 60 },
+};
+const COINS = [
+  { coin: 'BTC', aliases: ['btc', 'bitcoin'], symbol: 'BTCUSDT' },
+  { coin: 'ETH', aliases: ['eth', 'ethereum'], symbol: 'ETHUSDT' },
+  { coin: 'SOL', aliases: ['sol', 'solana'], symbol: 'SOLUSDT' },
+  { coin: 'XRP', aliases: ['xrp', 'ripple'], symbol: 'XRPUSDT' },
+  { coin: 'DOGE', aliases: ['doge', 'dogecoin'], symbol: 'DOGEUSDT' },
+  { coin: 'BNB', aliases: ['bnb', 'binance coin'], symbol: 'BNBUSDT' },
+  { coin: 'ZEC', aliases: ['zec', 'zcash'], symbol: 'ZECUSDT' },
+  { coin: 'HYPE', aliases: ['hype', 'hyperliquid'], symbol: 'HYPEUSDT' },
+];
 let binanceCooldownUntil = 0;
 let lastClobHealthProbeAt = 0;
 let clobHealthProbePromise = null;
 let lastGammaSelectionFailure = null;
 let lastBinanceFallbackReason = null;
+let activeMarketsCache = null;
 
 const services = new Map([
   ['binance', { status: 'offline', latencyMs: 0, lastSyncAt: 0 }],
@@ -27,7 +47,7 @@ const defaultHealthDetails = {
   binance: {
     name: 'Binance Public API',
     endpoint: 'data-api.binance.vision → api.binance.com',
-    note: 'BTCUSDT klines and order book',
+    note: 'Spot klines and order book',
   },
   gamma: {
     name: 'Polymarket Gamma API',
@@ -207,16 +227,45 @@ function parseArray(value) {
   }
 }
 
-function selectFiveMinuteMarket(payload) {
+function epochMilliseconds(value) {
+  const parsed = typeof value === 'number' ? value : new Date(value).getTime();
+  if (!Number.isFinite(parsed)) return 0;
+  return parsed > 0 && parsed < 1e12 ? parsed * 1000 : parsed;
+}
+
+function coinForMarket(identity) {
+  const normalized = identity.toLowerCase();
+  return COINS.find(({ aliases }) =>
+    aliases.some((alias) => {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(^|[^a-z])${escaped}([^a-z]|$)`, 'i').test(normalized);
+    }),
+  );
+}
+
+function timeframeForMarket(identity) {
+  const normalized = identity.toLowerCase();
+  if (/(^|[^a-z0-9])(?:5m|5[- ]?minutes?)([^a-z0-9]|$)/.test(normalized)) return '5m';
+  if (/(^|[^a-z0-9])(?:15m|15[- ]?minutes?)([^a-z0-9]|$)/.test(normalized)) return '15m';
+  if (/(^|[^a-z0-9])(?:1h|1[- ]?hours?)([^a-z0-9]|$)/.test(normalized)) return '1h';
+  return null;
+}
+
+function flattenMarkets(payload) {
   const markets = [];
   for (const item of Array.isArray(payload) ? payload : []) {
     if (Array.isArray(item.markets)) markets.push(...item.markets);
     if (item.question || item.slug) markets.push(item);
   }
+  return markets;
+}
 
+function selectMarkets(payload) {
+  const markets = flattenMarkets(payload);
   const now = Date.now();
   const diagnostics = {
     records: markets.length,
+    matchingMarkets: 0,
     matchingFiveMinute: 0,
     active: 0,
     withTokenPair: 0,
@@ -227,11 +276,16 @@ function selectFiveMinuteMarket(payload) {
       const question = String(market.question || market.title || '');
       const slug = String(market.slug || '');
       const identity = `${question} ${slug}`;
-      const fiveMinuteBitcoin =
-        /btc.*up.*down.*5m|bitcoin.*up.*down.*5m|up.*or.*down.*5m/i.test(identity) ||
-        /btc-updown-5m-\d+/i.test(slug);
-      if (!fiveMinuteBitcoin) return null;
-      diagnostics.matchingFiveMinute += 1;
+      const coin = coinForMarket(identity);
+      const timeframe = timeframeForMarket(identity);
+      const upDownMarket =
+        /up\s*(?:or|\/)\s*down|updown/i.test(identity) &&
+        Boolean(coin && timeframe);
+      if (!upDownMarket) return null;
+      diagnostics.matchingMarkets += 1;
+      if (coin.coin === 'BTC' && timeframe === '5m') {
+        diagnostics.matchingFiveMinute += 1;
+      }
       if (market.closed === true || market.active === false) return null;
       diagnostics.active += 1;
 
@@ -257,17 +311,21 @@ function selectFiveMinuteMarket(payload) {
 
       if (!upTokenId || !downTokenId) return null;
       diagnostics.withTokenPair += 1;
-      const endAt = new Date(market.endDate || market.endDateIso || 0).getTime();
-      const roundStartAt = new Date(market.startDate || market.startDateIso || 0).getTime();
+      const endAt = epochMilliseconds(market.endDate || market.endDateIso || 0);
+      const roundStartAt = epochMilliseconds(market.startDate || market.startDateIso || 0);
       if (!Number.isFinite(endAt) || endAt <= now) return null;
       diagnostics.withFutureEnd += 1;
+      const durationMs = TIMEFRAMES[timeframe].minutes * 60 * 1000;
       const startsAt = Number.isFinite(roundStartAt) && roundStartAt > 0
         ? roundStartAt
-        : endAt - 5 * 60 * 1000;
+        : endAt - durationMs;
 
       return {
-        slug: slug || `btc-updown-5m-${Math.floor(startsAt / 1000)}`,
-        question: question || 'BTC Up or Down 5m',
+        slug: slug || `${coin.coin.toLowerCase()}-updown-${timeframe}-${Math.floor(startsAt / 1000)}`,
+        question: question || `${coin.coin} Up or Down ${timeframe}`,
+        coin: coin.coin,
+        symbol: coin.symbol,
+        timeframe,
         upTokenId,
         downTokenId,
         startsAt,
@@ -275,13 +333,26 @@ function selectFiveMinuteMarket(payload) {
       };
     })
     .filter(Boolean)
-    .sort((a, b) => a.endsAt - b.endsAt);
+    .sort((a, b) => a.endsAt - b.endsAt || a.coin.localeCompare(b.coin));
 
-  return { market: candidates[0] || null, diagnostics };
+  const unique = new Map();
+  for (const market of candidates) {
+    if (!unique.has(market.slug)) unique.set(market.slug, market);
+  }
+
+  return { markets: [...unique.values()], diagnostics };
 }
 
-function createSnapshot(oneMinute, fiveMinute, depth) {
-  if (!Array.isArray(oneMinute) || !Array.isArray(fiveMinute)) {
+function selectFiveMinuteMarket(payload) {
+  const { markets, diagnostics } = selectMarkets(payload);
+  return {
+    market: markets.find((market) => market.coin === 'BTC' && market.timeframe === '5m') || null,
+    diagnostics,
+  };
+}
+
+function createSnapshot(symbol, candleRowsByInterval, depth) {
+  if (!Array.isArray(candleRowsByInterval['1m'])) {
     throw new Error('Market data provider returned an invalid kline response.');
   }
 
@@ -290,23 +361,38 @@ function createSnapshot(oneMinute, fiveMinute, depth) {
   if (!bids.length || !asks.length) {
     throw new Error('Market data provider returned an empty order book.');
   }
+  const candlesByInterval = Object.fromEntries(
+    Object.entries(candleRowsByInterval).map(([interval, rows]) => {
+      if (!Array.isArray(rows)) {
+        throw new Error(`Market data provider returned invalid ${interval} candles.`);
+      }
+      return [interval, getCandleBuffer(symbol, interval).append(rows)];
+    }),
+  );
   return {
-    candles1m: candles1m.append(oneMinute),
-    candles5m: candles5m.append(fiveMinute),
+    symbol,
+    candles1m: candlesByInterval['1m'],
+    candlesByTimeframe: {
+      '5m': candlesByInterval['5m'] || [],
+      '15m': candlesByInterval['15m'] || [],
+      '1h': candlesByInterval['1h'] || [],
+    },
+    candles5m: candlesByInterval['5m'] || [],
     bids: bids.map(([price, quantity]) => [Number(price), Number(quantity)]),
     asks: asks.map(([price, quantity]) => [Number(price), Number(quantity)]),
   };
 }
 
-async function fetchBinanceSnapshotPrimary() {
-  const oneMinute = await requestBinance(
-    '/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=30',
-  );
-  const fiveMinute = await requestBinance(
-    '/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=30',
-  );
-  const depth = await requestBinance('/api/v3/depth?symbol=BTCUSDT&limit=20');
-  return createSnapshot(oneMinute, fiveMinute, depth);
+async function fetchBinanceSnapshotPrimary(symbol, timeframes) {
+  const intervals = [...new Set(['1m', ...timeframes.map((timeframe) => TIMEFRAMES[timeframe].binance)])];
+  const candleRows = {};
+  for (const interval of intervals) {
+    candleRows[interval] = await requestBinance(
+      `/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=30`,
+    );
+  }
+  const depth = await requestBinance(`/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=20`);
+  return createSnapshot(symbol, candleRows, depth);
 }
 
 async function fetchBybitResult(path) {
@@ -350,23 +436,35 @@ function normalizeBybitKlines(result, intervalMinutes) {
     .sort((a, b) => a[0] - b[0]);
 }
 
-async function fetchBybitSnapshot() {
-  const [oneMinuteResult, fiveMinuteResult, orderbook] = await Promise.all([
-    fetchBybitResult('/v5/market/kline?category=spot&symbol=BTCUSDT&interval=1&limit=30'),
-    fetchBybitResult('/v5/market/kline?category=spot&symbol=BTCUSDT&interval=5&limit=30'),
-    fetchBybitResult('/v5/market/orderbook?category=spot&symbol=BTCUSDT&limit=20'),
+async function fetchBybitSnapshot(symbol, timeframes) {
+  const intervals = [...new Set([1, ...timeframes.map((timeframe) => TIMEFRAMES[timeframe].minutes)])];
+  const [klineResults, orderbook] = await Promise.all([
+    Promise.all(
+      intervals.map((minutes) =>
+        fetchBybitResult(
+          `/v5/market/kline?category=spot&symbol=${encodeURIComponent(symbol)}&interval=${minutes}&limit=30`,
+        ),
+      ),
+    ),
+    fetchBybitResult(
+      `/v5/market/orderbook?category=spot&symbol=${encodeURIComponent(symbol)}&limit=20`,
+    ),
   ]);
-  const oneMinute = normalizeBybitKlines(oneMinuteResult, 1);
-  const fiveMinute = normalizeBybitKlines(fiveMinuteResult, 5);
-  return createSnapshot(oneMinute, fiveMinute, {
+  const candleRows = Object.fromEntries(
+    intervals.map((minutes, index) => [
+      minutes === 60 ? '1h' : `${minutes}m`,
+      normalizeBybitKlines(klineResults[index], minutes),
+    ]),
+  );
+  return createSnapshot(symbol, candleRows, {
     bids: orderbook.b,
     asks: orderbook.a,
   });
 }
 
-export async function fetchBinanceSnapshot() {
+async function fetchMarketDataBundle(symbol, timeframes) {
   try {
-    const snapshot = await fetchBinanceSnapshotPrimary();
+    const snapshot = await fetchBinanceSnapshotPrimary(symbol, timeframes);
     lastBinanceFallbackReason = null;
     return snapshot;
   } catch (binanceError) {
@@ -390,7 +488,7 @@ export async function fetchBinanceSnapshot() {
     }
 
     try {
-      return await fetchBybitSnapshot();
+      return await fetchBybitSnapshot(symbol, timeframes);
     } catch (bybitError) {
       console.error(
         `[market-data] Binance and Bybit snapshots unavailable: ${binanceError.message}; ${bybitError.message}`,
@@ -401,6 +499,47 @@ export async function fetchBinanceSnapshot() {
       );
     }
   }
+}
+
+export async function fetchBinanceSnapshot() {
+  const snapshot = await fetchMarketDataBundle('BTCUSDT', ['5m']);
+  return {
+    candles1m: snapshot.candles1m,
+    candles5m: snapshot.candlesByTimeframe['5m'],
+    bids: snapshot.bids,
+    asks: snapshot.asks,
+  };
+}
+
+export async function fetchMarketSnapshots(markets) {
+  const groups = new Map();
+  for (const market of markets) {
+    if (!market?.symbol || !TIMEFRAMES[market.timeframe]) continue;
+    const timeframes = groups.get(market.symbol) || new Set();
+    timeframes.add(market.timeframe);
+    groups.set(market.symbol, timeframes);
+  }
+
+  const snapshots = new Map();
+  const results = await Promise.allSettled(
+    [...groups].map(async ([symbol, timeframeSet]) => {
+      const bundle = await fetchMarketDataBundle(symbol, [...timeframeSet]);
+      return { symbol, bundle };
+    }),
+  );
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    const { symbol, bundle } = result.value;
+    for (const timeframe of groups.get(symbol)) {
+      snapshots.set(`${symbol}:${timeframe}`, bundle);
+    }
+  }
+  return {
+    snapshots,
+    failures: results
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.reason),
+  };
 }
 
 export async function fetchActiveMarket() {
@@ -445,6 +584,50 @@ export async function fetchActiveMarket() {
   }
   lastGammaSelectionFailure = null;
   return market;
+}
+
+export async function fetchActiveMarkets(force = false) {
+  if (
+    !force &&
+    activeMarketsCache &&
+    Date.now() - activeMarketsCache.fetchedAt < ACTIVE_MARKETS_CACHE_MS
+  ) {
+    return activeMarketsCache.markets;
+  }
+
+  const pages = await Promise.allSettled(
+    Array.from({ length: MAX_MARKET_PAGES }, (_, page) =>
+      trackedRequest(
+        'gamma',
+        `${GAMMA}/markets?active=true&closed=false&limit=${MARKET_PAGE_SIZE}&offset=${page * MARKET_PAGE_SIZE}`,
+      ),
+    ),
+  );
+  const payloads = pages
+    .filter((result) => result.status === 'fulfilled')
+    .flatMap((result) => result.value);
+  if (!payloads.length) {
+    const failure = pages.find((result) => result.status === 'rejected')?.reason;
+    throw new Error(`Unable to discover active Polymarket markets: ${failure?.message || 'empty response'}`);
+  }
+
+  const { markets, diagnostics } = selectMarkets(payloads);
+  const activeMarkets = markets.slice(0, MAX_SCANNED_MARKETS);
+  if (!activeMarkets.length) {
+    const message =
+      `No supported active crypto Up or Down markets found ` +
+      `(records=${diagnostics.records}, matching=${diagnostics.matchingMarkets}, ` +
+      `active=${diagnostics.active}, tokenPairs=${diagnostics.withTokenPair}, ` +
+      `futureEnd=${diagnostics.withFutureEnd}).`;
+    if (message !== lastGammaSelectionFailure) {
+      console.warn(`[market-data] ${message}`);
+      lastGammaSelectionFailure = message;
+    }
+  } else {
+    lastGammaSelectionFailure = null;
+  }
+  activeMarketsCache = { fetchedAt: Date.now(), markets: activeMarkets };
+  return activeMarkets;
 }
 
 async function fetchClobNumber(path, key) {
