@@ -14,6 +14,7 @@ import {
   Camera,
   Bot,
 } from 'lucide-react';
+import { InstallAppCard } from '../components/InstallAppCard';
 import {
   formatMoney,
   formatRelativeTime,
@@ -667,6 +668,8 @@ export function ProfileView({
           </div>
         </div>
       </section>
+
+      <InstallAppCard />
 
       {/* 5. Data & Maintenance Actions */}
       <section className="surface-card flex flex-col gap-2.5 p-5">

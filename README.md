@@ -19,6 +19,8 @@ VITE_API_BASE_URL=http://localhost:5000
 
 Run `npm run lint` for TypeScript validation and `npm run build` for a production build.
 
+The frontend is installable as a PWA when deployed over HTTPS. On mobile, use the browser's install prompt or the Profile tab's instructions to add it to the home screen. The service worker caches the app shell and static assets only; live API responses are never cached.
+
 ## Backend
 
 Requires Node.js 20.19 or newer and a MongoDB Atlas connection string. Copy `server/.env.example` to `server/.env`, set `MONGODB_URI`, then run:
