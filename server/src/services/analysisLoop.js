@@ -241,8 +241,8 @@ export async function runAnalysisTick() {
       successfulEvaluations.find(
         ({ market }) => market.coin === 'BTC' && market.timeframe === '5m',
       ) || successfulEvaluations[0];
-    const scans = evaluations.map(({ market, result, errorMessage }) =>
-      marketScan(market, result, errorMessage ? 'unavailable' : result.skip ? 'blocked' : 'ready', errorMessage),
+    const scans = successfulEvaluations.map(({ market, result }) =>
+      marketScan(market, result, result.skip ? 'blocked' : 'ready'),
     );
     latestPayload = {
       ...(primary?.result?.payload ||
