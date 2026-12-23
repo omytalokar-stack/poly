@@ -4,6 +4,7 @@ import {
   fetchActiveMarket,
   fetchBinanceSnapshot,
   fetchMarketOdds,
+  probeClobHealth,
 } from './marketData.js';
 import {
   getLatestSkip,
@@ -47,6 +48,9 @@ export async function runAnalysisTick() {
   if (tickRunning) return;
   tickRunning = true;
   lastTickAt = Date.now();
+  void probeClobHealth().catch((error) => {
+    console.error('[analysis] CLOB health probe failed:', error);
+  });
   try {
     const botConfig = await resetDailyCounters();
     const [binanceResult, marketResult] = await Promise.allSettled([
@@ -62,15 +66,11 @@ export async function runAnalysisTick() {
     }
 
     if (!binance || !market) {
-      const failure = binanceResult.status === 'rejected'
-        ? binanceResult.reason
-        : marketResult.status === 'rejected'
-          ? marketResult.reason
-          : new Error('Public market data is not available.');
-      const code = marketResult.status === 'rejected'
-        ? 'MARKET_NOT_FOUND'
-        : 'MARKET_DATA_UNAVAILABLE';
-      await recordSkip(code, failure.message);
+      const failures = [];
+      if (!binance) failures.push(`Binance: ${binanceResult.reason.message}`);
+      if (!market) failures.push(`Gamma: ${marketResult.reason.message}`);
+      const code = !binance ? 'MARKET_DATA_UNAVAILABLE' : 'MARKET_NOT_FOUND';
+      await recordSkip(code, failures.join(' · '));
       latestPayload = {
         ...createUnavailableSignals(Date.now(), botConfig.minConsensusVotes),
         lastSkip: null,

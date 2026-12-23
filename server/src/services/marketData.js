@@ -9,7 +9,11 @@ const CLOB = 'https://clob.polymarket.com';
 const REQUEST_TIMEOUT_MS = 8000;
 const BINANCE_COOLDOWN_MIN_MS = 2 * 60 * 1000;
 const BINANCE_COOLDOWN_MAX_MS = 5 * 60 * 1000;
+const CLOB_HEALTH_INTERVAL_MS = 60 * 1000;
 let binanceCooldownUntil = 0;
+let lastClobHealthProbeAt = 0;
+let clobHealthProbePromise = null;
+let lastGammaSelectionFailure = null;
 
 const services = new Map([
   ['binance', { status: 'offline', latencyMs: 0, lastSyncAt: 0 }],
@@ -129,7 +133,7 @@ async function requestBinance(path) {
       return result;
     } catch (error) {
       lastError = error;
-      logRequestFailure('Binance REST request', error);
+      logRequestFailure(`Binance REST ${new URL(BINANCE_BASES[index]).host}${path}`, error);
       if (error.status === 418 || error.status === 429) {
         const now = Date.now();
         if (now >= binanceCooldownUntil) {
@@ -209,6 +213,13 @@ function selectFiveMinuteMarket(payload) {
   }
 
   const now = Date.now();
+  const diagnostics = {
+    records: markets.length,
+    matchingFiveMinute: 0,
+    active: 0,
+    withTokenPair: 0,
+    withFutureEnd: 0,
+  };
   const candidates = markets
     .map((market) => {
       const question = String(market.question || market.title || '');
@@ -217,7 +228,10 @@ function selectFiveMinuteMarket(payload) {
       const fiveMinuteBitcoin =
         /btc.*up.*down.*5m|bitcoin.*up.*down.*5m|up.*or.*down.*5m/i.test(identity) ||
         /btc-updown-5m-\d+/i.test(slug);
-      if (!fiveMinuteBitcoin || market.closed === true || market.active === false) return null;
+      if (!fiveMinuteBitcoin) return null;
+      diagnostics.matchingFiveMinute += 1;
+      if (market.closed === true || market.active === false) return null;
+      diagnostics.active += 1;
 
       const outcomes = parseArray(market.outcomes);
       const camelCaseTokenIds = parseArray(market.clobTokenIds);
@@ -239,9 +253,12 @@ function selectFiveMinuteMarket(payload) {
         if (label === 'down') downTokenId = String(token.token_id || token.tokenId || '');
       }
 
+      if (!upTokenId || !downTokenId) return null;
+      diagnostics.withTokenPair += 1;
       const endAt = new Date(market.endDate || market.endDateIso || 0).getTime();
       const roundStartAt = new Date(market.startDate || market.startDateIso || 0).getTime();
-      if (!upTokenId || !downTokenId || !Number.isFinite(endAt) || endAt <= now) return null;
+      if (!Number.isFinite(endAt) || endAt <= now) return null;
+      diagnostics.withFutureEnd += 1;
       const startsAt = Number.isFinite(roundStartAt) && roundStartAt > 0
         ? roundStartAt
         : endAt - 5 * 60 * 1000;
@@ -258,7 +275,7 @@ function selectFiveMinuteMarket(payload) {
     .filter(Boolean)
     .sort((a, b) => a.endsAt - b.endsAt);
 
-  return candidates[0] || null;
+  return { market: candidates[0] || null, diagnostics };
 }
 
 export async function fetchBinanceSnapshot() {
@@ -291,10 +308,20 @@ export async function fetchActiveMarket() {
     'gamma',
     `${GAMMA}/markets?active=true&closed=false&limit=200`,
   );
-  const market = selectFiveMinuteMarket(markets);
+  const { market, diagnostics } = selectFiveMinuteMarket(markets);
   if (!market) {
-    throw new Error('No active BTC Up or Down 5-minute market with outcome tokens was found.');
+    const message =
+      'No usable active BTC Up or Down 5-minute Gamma market was found ' +
+      `(records=${diagnostics.records}, matching=${diagnostics.matchingFiveMinute}, ` +
+      `active=${diagnostics.active}, tokenPairs=${diagnostics.withTokenPair}, ` +
+      `futureEnd=${diagnostics.withFutureEnd}).`;
+    if (message !== lastGammaSelectionFailure) {
+      console.error(`[market-data] ${message}`);
+      lastGammaSelectionFailure = message;
+    }
+    throw new Error(message);
   }
+  lastGammaSelectionFailure = null;
   return market;
 }
 
@@ -346,11 +373,26 @@ export async function fetchMarketOdds(market) {
   };
 }
 
+export function probeClobHealth(force = false) {
+  if (clobHealthProbePromise) return clobHealthProbePromise;
+  if (!force && Date.now() - lastClobHealthProbeAt < CLOB_HEALTH_INTERVAL_MS) {
+    return Promise.resolve();
+  }
+
+  lastClobHealthProbeAt = Date.now();
+  clobHealthProbePromise = trackedRequest('clob', `${CLOB}/time`)
+    .then(() => undefined)
+    .finally(() => {
+      clobHealthProbePromise = null;
+    });
+  return clobHealthProbePromise;
+}
+
 export async function testPublicConnections() {
   const checks = await Promise.allSettled([
     requestBinance('/api/v3/time'),
     trackedRequest('gamma', `${GAMMA}/markets?limit=1`),
-    trackedRequest('clob', `${CLOB}/time`),
+    probeClobHealth(true),
   ]);
   return checks.map((result, index) => ({
     id: ['binance', 'gamma', 'clob'][index],

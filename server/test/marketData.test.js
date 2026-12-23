@@ -5,6 +5,7 @@ import {
   fetchBinanceSnapshot,
   fetchMarketOdds,
   getPublicConnectionStates,
+  probeClobHealth,
 } from '../src/services/marketData.js';
 
 const primary = 'https://data-api.binance.vision';
@@ -80,7 +81,13 @@ test('Binance 418 and 429 pause future requests and log HTTP status', async (t) 
     const requestsAtRateLimit = requestedUrls.length;
     assert.ok(requestsAtRateLimit > 0);
     assert.ok(requestedUrls.every((url) => url.startsWith(primary)));
-    assert.ok(errorLogs.some((line) => line.includes(`HTTP ${status}`)));
+    assert.ok(
+      errorLogs.some(
+        (line) =>
+          line.includes(`${primary.slice('https://'.length)}`) &&
+          line.includes(`HTTP ${status}`),
+      ),
+    );
 
     await assert.rejects(fetchBinanceSnapshot(), /paused for 120s/);
     assert.equal(requestedUrls.length, requestsAtRateLimit);
@@ -124,6 +131,34 @@ for (const [label, outcomes, clobTokenIds] of [
   });
 }
 
+test('Gamma reports market-selection counts when an active market has no token pair', async (t) => {
+  const originalConsoleError = console.error;
+  const errorLogs = [];
+  globalThis.fetch = async () =>
+    jsonResponse([
+      {
+        question: 'Bitcoin Up or Down 5m',
+        slug: `btc-updown-5m-${Math.floor(Date.now() / 300_000) * 300}`,
+        active: true,
+        closed: false,
+        outcomes: ['Up', 'Down'],
+        clobTokenIds: [],
+        endDate: new Date(Date.now() + 60_000).toISOString(),
+      },
+    ]);
+  console.error = (...args) => errorLogs.push(args.join(' '));
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  });
+
+  await assert.rejects(
+    fetchActiveMarket(),
+    /records=1, matching=1, active=1, tokenPairs=0, futureEnd=0/,
+  );
+  assert.ok(errorLogs.some((line) => line.includes('tokenPairs=0')));
+});
+
 test('CLOB odds requests set healthy status and aggregate latency', async (t) => {
   globalThis.fetch = async (url) => {
     const address = String(url);
@@ -157,6 +192,25 @@ test('CLOB odds requests set healthy status and aggregate latency', async (t) =>
   });
   assert.equal(clob.status, 'healthy');
   assert.ok(clob.latencyMs >= 0);
+  assert.ok(clob.lastSyncAt > 0);
+});
+
+test('CLOB health probe marks API healthy independently of market odds', async (t) => {
+  let requests = 0;
+  globalThis.fetch = async (url) => {
+    requests += 1;
+    assert.ok(String(url).endsWith('/time'));
+    return jsonResponse({ server_time: '1798050000' });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  await probeClobHealth(true);
+  await probeClobHealth();
+  const clob = getPublicConnectionStates().find((service) => service.id === 'clob');
+  assert.equal(requests, 1);
+  assert.equal(clob.status, 'healthy');
   assert.ok(clob.lastSyncAt > 0);
 });
 
