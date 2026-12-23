@@ -1,0 +1,321 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BottomNav } from './components/BottomNav';
+import { Toast, type ToastMessage, type ToastTone } from './components/Toast';
+import { useVisibilityPolling } from './hooks/useVisibilityPolling';
+import {
+  clearOldSkipLogs,
+  exportHistoryCsv,
+  fetchOpenTrades,
+  fetchOrdersSummary,
+  fetchProfileState,
+  fetchSignals,
+  runSnapshotNow,
+  testAllConnections,
+  toggleBotMaster,
+  toggleTradingMode,
+  updateSettings,
+} from './services/api';
+import { HomeView } from './views/HomeView';
+import { SignalsView } from './views/SignalsView';
+import { OrdersView } from './views/OrdersView';
+import { HistoryView } from './views/HistoryView';
+import { ProfileView } from './views/ProfileView';
+import type {
+  BotSettings,
+  NavTab,
+  OpenTrade,
+  OrdersSummary,
+  ProfileState,
+  ServiceConnection,
+  SignalsPayload,
+  TradingMode,
+} from './types/trading';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [showHistory, setShowHistory] = useState(false);
+
+  const [openTrades, setOpenTrades] = useState<OpenTrade[]>([]);
+  const [signals, setSignals] = useState<SignalsPayload | null>(null);
+  const [ordersSummary, setOrdersSummary] = useState<OrdersSummary | null>(null);
+  const [profile, setProfile] = useState<ProfileState | null>(null);
+
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const errorMessage = (error: unknown) =>
+    error instanceof Error ? error.message : 'Please try again.';
+
+  const showToast = useCallback((text: string, tone: ToastTone = 'success') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ id: Date.now(), text, tone });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const refreshProfile = useCallback(async () => {
+    try {
+      const next = await fetchProfileState();
+      setProfile(next);
+      setApiError(null);
+    } catch (error) {
+      setApiError(`Unable to refresh profile: ${errorMessage(error)}`);
+    }
+  }, []);
+
+  const refreshLiveSlice = useCallback(async () => {
+    try {
+      if (activeTab === 'home') {
+        const trades = await fetchOpenTrades();
+        setOpenTrades(trades);
+      } else if (activeTab === 'signals') {
+        const nextSignals = await fetchSignals();
+        setSignals(nextSignals);
+      } else if (activeTab === 'orders' && !showHistory) {
+        const nextSummary = await fetchOrdersSummary();
+        setOrdersSummary(nextSummary);
+      } else if (activeTab === 'profile') {
+        const nextProfile = await fetchProfileState();
+        setProfile(nextProfile);
+      }
+      setApiError(null);
+    } catch (error) {
+      setApiError(`Live refresh failed: ${errorMessage(error)}`);
+    }
+  }, [activeTab, showHistory]);
+
+  // Initial parallel bootstrap
+  useEffect(() => {
+    let mounted = true;
+    Promise.all([
+      fetchOpenTrades(),
+      fetchSignals(),
+      fetchOrdersSummary(),
+      fetchProfileState(),
+    ])
+      .then(([trades, sigs, summary, prof]) => {
+        if (!mounted) return;
+        setOpenTrades(trades);
+        setSignals(sigs);
+        setOrdersSummary(summary);
+        setProfile(prof);
+      })
+      .catch((error: unknown) => {
+        if (mounted) {
+          setApiError(`Unable to load dashboard data: ${errorMessage(error)}`);
+        }
+      })
+      .finally(() => {
+        if (mounted) setInitialLoading(false);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const pollingIntervalMs = (profile?.settings.pollingIntervalSec ?? 3) * 1000;
+
+  // Visibility-aware polling stops automatically when tab is hidden
+  useVisibilityPolling(refreshLiveSlice, pollingIntervalMs, !initialLoading);
+
+  const currency = profile?.settings.currency ?? 'INR';
+  const mode: TradingMode = profile?.mode ?? 'paper';
+  const botRunning = profile?.botRunning ?? true;
+
+  const handleSelectTab = (tab: NavTab) => {
+    setActiveTab(tab);
+    if (tab !== 'orders') {
+      setShowHistory(false);
+    }
+  };
+
+  const handleToggleBot = async (running: boolean) => {
+    try {
+      const res = await toggleBotMaster(running);
+      setProfile((prev) => (prev ? { ...prev, botRunning: res.botRunning } : prev));
+      showToast(running ? 'Bot resumed' : 'Bot paused', running ? 'success' : 'info');
+    } catch (error) {
+      showToast(`Could not update bot: ${errorMessage(error)}`, 'error');
+    }
+  };
+
+  const handleToggleMode = async (nextMode: TradingMode) => {
+    if (nextMode === mode) return;
+    try {
+      const res = await toggleTradingMode(nextMode);
+      setProfile((prev) => (prev ? { ...prev, mode: res.mode } : prev));
+      showToast(
+        res.mode === 'live' ? 'Switched to Live Mode' : 'Switched to Paper Mode',
+        res.mode === 'live' ? 'success' : 'info',
+      );
+    } catch (error) {
+      showToast(`Could not change trading mode: ${errorMessage(error)}`, 'error');
+    }
+  };
+
+  const handleUpdateSettings = async (partial: Partial<BotSettings>) => {
+    try {
+      const nextSettings = await updateSettings(partial);
+      setProfile((prev) =>
+        prev ? { ...prev, settings: nextSettings } : prev,
+      );
+      if (partial.currency) {
+        showToast(`Currency set to ${partial.currency}`, 'info');
+      } else if (partial.pollingIntervalSec) {
+        showToast(`Polling every ${partial.pollingIntervalSec}s`, 'info');
+      } else if (partial.consensusRule) {
+        showToast(`Consensus rule set to ${partial.consensusRule}/6`, 'info');
+      }
+      // Keep Signals thresholds immediately synced
+      void fetchSignals().then(setSignals).catch((error: unknown) => {
+        setApiError(`Unable to refresh signals: ${errorMessage(error)}`);
+      });
+    } catch (error) {
+      showToast(`Could not save settings: ${errorMessage(error)}`, 'error');
+    }
+  };
+
+  const handleRunSnapshot = async () => {
+    try {
+      const res = await runSnapshotNow();
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              snapshotBalanceUsd: res.snapshotBalanceUsd,
+              lastSnapshotAt: res.lastSnapshotAt,
+            }
+          : prev,
+      );
+      setOrdersSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              snapshot10PmUsd: res.snapshotBalanceUsd,
+              snapshot10PmTakenAt: res.lastSnapshotAt,
+            }
+          : prev,
+      );
+      showToast('10 PM fund snapshot saved', 'success');
+    } catch (error) {
+      showToast(`Could not save snapshot: ${errorMessage(error)}`, 'error');
+    }
+  };
+
+  const handleTestConnections = async () => {
+    try {
+      const nextConnections: ServiceConnection[] = await testAllConnections();
+      setProfile((prev) =>
+        prev ? { ...prev, connections: nextConnections } : prev,
+      );
+      const healthyCount = nextConnections.filter((c) => c.status === 'healthy').length;
+      showToast(
+        `${healthyCount}/${nextConnections.length} APIs healthy`,
+        healthyCount === nextConnections.length ? 'success' : 'error',
+      );
+    } catch (error) {
+      showToast(`Connection test failed: ${errorMessage(error)}`, 'error');
+    }
+  };
+
+  const handleExportCsv = async () => {
+    try {
+      const res = await exportHistoryCsv(currency);
+      showToast(`Exported ${res.count} trades to CSV`, 'success');
+    } catch (error) {
+      showToast(`Export failed: ${errorMessage(error)}`, 'error');
+    }
+  };
+
+  const handleClearSkipLogs = async () => {
+    try {
+      const res = await clearOldSkipLogs();
+      await refreshProfile();
+      setSignals((prev) => (prev ? { ...prev, lastSkip: null } : prev));
+      showToast(
+        res.removed > 0
+          ? `Cleared ${res.removed} old skip logs`
+          : 'Skip logs already clean',
+        'info',
+      );
+    } catch (error) {
+      showToast(`Could not clear skip logs: ${errorMessage(error)}`, 'error');
+    }
+  };
+
+  return (
+    <div className="min-h-dvh w-full md:py-6 md:px-4 flex items-start justify-center">
+      {/* Mobile-first app shell (max-w-md centered with subtle frame on desktop) */}
+      <div className="relative flex min-h-dvh w-full max-w-md flex-col bg-[#F8FAFC] md:min-h-[calc(100dvh-3rem)] md:rounded-[34px] md:border md:border-white/90 md:shadow-[0_24px_60px_-20px_rgba(15,23,42,0.16),0_4px_12px_-4px_rgba(15,23,42,0.06)]">
+        <Toast toast={toast} />
+        {apiError && (
+          <div
+            role="alert"
+            className="mx-4 mt-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700"
+          >
+            {apiError}
+          </div>
+        )}
+
+        <main className="flex-1 overflow-y-auto no-scrollbar">
+          {activeTab === 'home' && (
+            <HomeView
+              openTrades={openTrades}
+              currency={currency}
+              mode={mode}
+              botRunning={botRunning}
+              loading={initialLoading}
+            />
+          )}
+
+          {activeTab === 'signals' && (
+            <SignalsView signals={signals} loading={initialLoading} />
+          )}
+
+          {activeTab === 'orders' && !showHistory && (
+            <OrdersView
+              summary={ordersSummary}
+              currency={currency}
+              loading={initialLoading}
+              onOpenHistory={() => setShowHistory(true)}
+            />
+          )}
+
+          {activeTab === 'orders' && showHistory && (
+            <HistoryView
+              currency={currency}
+              onBack={() => setShowHistory(false)}
+            />
+          )}
+
+          {activeTab === 'profile' && (
+            <ProfileView
+              profile={profile}
+              currency={currency}
+              loading={initialLoading}
+              onToggleBot={handleToggleBot}
+              onToggleMode={handleToggleMode}
+              onUpdateSettings={handleUpdateSettings}
+              onRunSnapshot={handleRunSnapshot}
+              onTestConnections={handleTestConnections}
+              onExportCsv={handleExportCsv}
+              onClearSkipLogs={handleClearSkipLogs}
+            />
+          )}
+        </main>
+
+        <BottomNav activeTab={activeTab} onSelect={handleSelectTab} />
+      </div>
+    </div>
+  );
+}

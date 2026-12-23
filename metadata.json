@@ -1,0 +1,6 @@
+{
+  "name": "money",
+  "description": "Automated crypto prediction trading bot dashboard for Polymarket BTC Up/Down 5-minute markets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

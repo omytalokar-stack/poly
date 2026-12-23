@@ -1,0 +1,322 @@
+import { candles1m, candles5m } from './candleBuffer.js';
+
+const BINANCE_BASES = [
+  'https://data-api.binance.vision',
+  'https://api.binance.com',
+];
+const GAMMA = 'https://gamma-api.polymarket.com';
+const CLOB = 'https://clob.polymarket.com';
+const REQUEST_TIMEOUT_MS = 8000;
+const BINANCE_COOLDOWN_MIN_MS = 2 * 60 * 1000;
+const BINANCE_COOLDOWN_MAX_MS = 5 * 60 * 1000;
+let binanceCooldownUntil = 0;
+
+const services = new Map([
+  ['binance', { status: 'offline', latencyMs: 0, lastSyncAt: 0 }],
+  ['gamma', { status: 'offline', latencyMs: 0, lastSyncAt: 0 }],
+  ['clob', { status: 'offline', latencyMs: 0, lastSyncAt: 0 }],
+]);
+
+const defaultHealthDetails = {
+  binance: {
+    name: 'Binance Public API',
+    endpoint: 'data-api.binance.vision → api.binance.com',
+    note: 'BTCUSDT klines and order book',
+  },
+  gamma: {
+    name: 'Polymarket Gamma API',
+    endpoint: 'gamma-api.polymarket.com',
+    note: 'Active market discovery',
+  },
+  clob: {
+    name: 'Polymarket CLOB API',
+    endpoint: 'clob.polymarket.com',
+    note: 'Outcome prices and spread',
+  },
+};
+
+async function fetchJson(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'User-Agent': 'money-btc5m-dashboard/1.0' },
+    });
+    if (!response.ok) {
+      const error = new Error(`Upstream returned HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function updateBinanceStatus(status, latencyMs, note, lastSyncAt) {
+  const previous = services.get('binance');
+  services.set('binance', {
+    status,
+    latencyMs,
+    lastSyncAt: lastSyncAt ?? previous?.lastSyncAt ?? 0,
+    note,
+  });
+}
+
+function createCooldownError() {
+  const remainingMs = Math.max(0, binanceCooldownUntil - Date.now());
+  const error = new Error(
+    `Binance REST calls paused for ${Math.ceil(remainingMs / 1000)}s after a rate limit`,
+  );
+  error.status = 429;
+  error.cooldown = true;
+  return error;
+}
+
+async function requestBinance(path) {
+  if (Date.now() < binanceCooldownUntil) {
+    updateBinanceStatus(
+      'degraded',
+      services.get('binance')?.latencyMs || 0,
+      'Rate limited; Binance REST calls are cooling down',
+    );
+    throw createCooldownError();
+  }
+
+  let lastError;
+  for (let index = 0; index < BINANCE_BASES.length; index += 1) {
+    const startedAt = Date.now();
+    try {
+      const result = await fetchJson(`${BINANCE_BASES[index]}${path}`);
+      if (Date.now() >= binanceCooldownUntil) {
+        updateBinanceStatus(
+          'healthy',
+          Date.now() - startedAt,
+          index === 0 ? 'BTCUSDT klines and order book' : 'Connected through fallback host',
+          Date.now(),
+        );
+      }
+      return result;
+    } catch (error) {
+      lastError = error;
+      if (error.status === 418 || error.status === 429) {
+        const now = Date.now();
+        if (now >= binanceCooldownUntil) {
+          const cooldownMs = Math.floor(
+            BINANCE_COOLDOWN_MIN_MS +
+              Math.random() * (BINANCE_COOLDOWN_MAX_MS - BINANCE_COOLDOWN_MIN_MS + 1),
+          );
+          binanceCooldownUntil = now + cooldownMs;
+        }
+        updateBinanceStatus(
+          'degraded',
+          Date.now() - startedAt,
+          `Rate limited (HTTP ${error.status}); Binance REST calls are cooling down`,
+        );
+        throw error;
+      }
+
+      const canUseFallback =
+        index === 0 && (!Number.isInteger(error.status) || error.status >= 500);
+      if (!canUseFallback) {
+        const previous = services.get('binance');
+        updateBinanceStatus(
+          previous?.lastSyncAt ? 'degraded' : 'offline',
+          Date.now() - startedAt,
+          error.message,
+        );
+        throw error;
+      }
+    }
+  }
+
+  const previous = services.get('binance');
+  updateBinanceStatus(
+    previous?.lastSyncAt ? 'degraded' : 'offline',
+    previous?.latencyMs || 0,
+    lastError?.message || 'Binance hosts are unavailable',
+  );
+  throw lastError || new Error('Binance hosts are unavailable.');
+}
+
+async function trackedRequest(serviceId, url) {
+  const startedAt = Date.now();
+  try {
+    const data = await fetchJson(url);
+    services.set(serviceId, {
+      status: 'healthy',
+      latencyMs: Date.now() - startedAt,
+      lastSyncAt: Date.now(),
+    });
+    return data;
+  } catch (error) {
+    const previous = services.get(serviceId);
+    services.set(serviceId, {
+      status: previous?.lastSyncAt ? 'degraded' : 'offline',
+      latencyMs: Date.now() - startedAt,
+      lastSyncAt: previous?.lastSyncAt || 0,
+    });
+    throw new Error(`${defaultHealthDetails[serviceId].name}: ${error.message}`, {
+      cause: error,
+    });
+  }
+}
+
+function parseArray(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function selectFiveMinuteMarket(payload) {
+  const markets = [];
+  for (const item of Array.isArray(payload) ? payload : []) {
+    if (Array.isArray(item.markets)) markets.push(...item.markets);
+    if (item.question || item.slug) markets.push(item);
+  }
+
+  const now = Date.now();
+  const candidates = markets
+    .map((market) => {
+      const question = String(market.question || market.title || '');
+      const slug = String(market.slug || '');
+      const identity = `${question} ${slug}`;
+      const fiveMinuteBitcoin =
+        /btc.*up.*down.*5m|bitcoin.*up.*down.*5m|up.*or.*down.*5m/i.test(identity) ||
+        /btc-updown-5m-\d+/i.test(slug);
+      if (!fiveMinuteBitcoin || market.closed === true || market.active === false) return null;
+
+      const outcomes = parseArray(market.outcomes);
+      const tokenIds = parseArray(market.clobTokenIds || market.clob_token_ids);
+      const tokens = Array.isArray(market.tokens) ? market.tokens : [];
+      let upTokenId = '';
+      let downTokenId = '';
+
+      outcomes.forEach((outcome, index) => {
+        const label = String(outcome).toLowerCase();
+        if (label === 'up' || label.includes('up')) upTokenId = String(tokenIds[index] || '');
+        if (label === 'down' || label.includes('down')) downTokenId = String(tokenIds[index] || '');
+      });
+      for (const token of tokens) {
+        const label = String(token.outcome || token.name || '').toLowerCase();
+        if (label === 'up') upTokenId = String(token.token_id || token.tokenId || '');
+        if (label === 'down') downTokenId = String(token.token_id || token.tokenId || '');
+      }
+
+      const endAt = new Date(market.endDate || market.endDateIso || 0).getTime();
+      const roundStartAt = new Date(market.startDate || market.startDateIso || 0).getTime();
+      if (!upTokenId || !downTokenId || !Number.isFinite(endAt) || endAt <= now) return null;
+      const startsAt = Number.isFinite(roundStartAt) && roundStartAt > 0
+        ? roundStartAt
+        : endAt - 5 * 60 * 1000;
+
+      return {
+        slug: slug || `btc-updown-5m-${Math.floor(startsAt / 1000)}`,
+        question: question || 'BTC Up or Down 5m',
+        upTokenId,
+        downTokenId,
+        startsAt,
+        endsAt: endAt,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.endsAt - b.endsAt);
+
+  return candidates[0] || null;
+}
+
+export async function fetchBinanceSnapshot() {
+  const [oneMinute, fiveMinute, depth] = await Promise.all([
+    requestBinance('/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=30'),
+    requestBinance('/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=30'),
+    requestBinance('/api/v3/depth?symbol=BTCUSDT&limit=20'),
+  ]);
+  if (!Array.isArray(oneMinute) || !Array.isArray(fiveMinute)) {
+    throw new Error('Binance returned an invalid kline response.');
+  }
+
+  const buffered1m = candles1m.append(oneMinute);
+  const buffered5m = candles5m.append(fiveMinute);
+  const bids = Array.isArray(depth.bids) ? depth.bids.slice(0, 20) : [];
+  const asks = Array.isArray(depth.asks) ? depth.asks.slice(0, 20) : [];
+  if (!bids.length || !asks.length) {
+    throw new Error('Binance returned an empty order book.');
+  }
+  return {
+    candles1m: buffered1m,
+    candles5m: buffered5m,
+    bids: bids.map(([price, quantity]) => [Number(price), Number(quantity)]),
+    asks: asks.map(([price, quantity]) => [Number(price), Number(quantity)]),
+  };
+}
+
+export async function fetchActiveMarket() {
+  const markets = await trackedRequest(
+    'gamma',
+    `${GAMMA}/markets?active=true&closed=false&limit=200`,
+  );
+  const market = selectFiveMinuteMarket(markets);
+  if (!market) {
+    throw new Error('No active BTC Up or Down 5-minute market with outcome tokens was found.');
+  }
+  return market;
+}
+
+async function fetchClobNumber(path, key) {
+  const result = await trackedRequest('clob', `${CLOB}${path}`);
+  const value = Number(result?.[key]);
+  if (!Number.isFinite(value)) throw new Error(`CLOB returned an invalid ${key} value.`);
+  return value;
+}
+
+export async function fetchMarketOdds(market) {
+  const up = encodeURIComponent(market.upTokenId);
+  const down = encodeURIComponent(market.downTokenId);
+  const [upPrice, downPrice, upMid, downMid, spread] = await Promise.all([
+    fetchClobNumber(`/price?token_id=${up}&side=BUY`, 'price'),
+    fetchClobNumber(`/price?token_id=${down}&side=BUY`, 'price'),
+    fetchClobNumber(`/midpoint?token_id=${up}`, 'mid'),
+    fetchClobNumber(`/midpoint?token_id=${down}`, 'mid'),
+    fetchClobNumber(`/spread?token_id=${up}`, 'spread'),
+  ]);
+  return {
+    upCents: Math.round(upPrice * 100),
+    downCents: Math.round(downPrice * 100),
+    upMidpointCents: Math.round(upMid * 100),
+    downMidpointCents: Math.round(downMid * 100),
+    spreadCents: Math.round(spread * 100),
+  };
+}
+
+export async function testPublicConnections() {
+  const checks = await Promise.allSettled([
+    requestBinance('/api/v3/time'),
+    trackedRequest('gamma', `${GAMMA}/markets?limit=1`),
+    trackedRequest('clob', `${CLOB}/time`),
+  ]);
+  return checks.map((result, index) => ({
+    id: ['binance', 'gamma', 'clob'][index],
+    ok: result.status === 'fulfilled',
+  }));
+}
+
+export function getPublicConnectionStates() {
+  return ['binance', 'gamma', 'clob'].map((id) => {
+    const details = defaultHealthDetails[id];
+    const state = services.get(id);
+    return {
+      id,
+      ...details,
+      status: state?.status || 'offline',
+      latencyMs: state?.latencyMs || 0,
+      lastSyncAt: state?.lastSyncAt || 0,
+      note: state?.note || details.note,
+    };
+  });
+}
