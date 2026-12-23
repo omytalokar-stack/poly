@@ -304,17 +304,39 @@ export async function fetchBinanceSnapshot() {
 }
 
 export async function fetchActiveMarket() {
+  const roundStartSeconds = Math.floor(Date.now() / (5 * 60 * 1000)) * 300;
+  const currentRoundSlug = `btc-updown-5m-${roundStartSeconds}`;
+  let targetedLookupError = null;
+  let market = null;
+
+  try {
+    const targetedMarkets = await trackedRequest(
+      'gamma',
+      `${GAMMA}/markets?slug=${encodeURIComponent(currentRoundSlug)}&active=true&closed=false&limit=5`,
+    );
+    market = selectFiveMinuteMarket(targetedMarkets).market;
+  } catch (error) {
+    targetedLookupError = error;
+  }
+  if (market) {
+    lastGammaSelectionFailure = null;
+    return market;
+  }
+
   const markets = await trackedRequest(
     'gamma',
     `${GAMMA}/markets?active=true&closed=false&limit=200`,
   );
-  const { market, diagnostics } = selectFiveMinuteMarket(markets);
+  const { market: scannedMarket, diagnostics } = selectFiveMinuteMarket(markets);
+  market = scannedMarket;
   if (!market) {
     const message =
       'No usable active BTC Up or Down 5-minute Gamma market was found ' +
-      `(records=${diagnostics.records}, matching=${diagnostics.matchingFiveMinute}, ` +
+      `(currentSlug=${currentRoundSlug}, targetedLookup=${targetedLookupError ? 'failed' : 'no match'}, ` +
+      `records=${diagnostics.records}, matching=${diagnostics.matchingFiveMinute}, ` +
       `active=${diagnostics.active}, tokenPairs=${diagnostics.withTokenPair}, ` +
-      `futureEnd=${diagnostics.withFutureEnd}).`;
+      `futureEnd=${diagnostics.withFutureEnd}` +
+      `${targetedLookupError ? `, lookupError=${targetedLookupError.message}` : ''}).`;
     if (message !== lastGammaSelectionFailure) {
       console.error(`[market-data] ${message}`);
       lastGammaSelectionFailure = message;

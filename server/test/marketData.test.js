@@ -131,6 +131,36 @@ for (const [label, outcomes, clobTokenIds] of [
   });
 }
 
+test('Gamma looks up the current round slug before scanning all active markets', async (t) => {
+  const requestedUrls = [];
+  const currentRoundSlug = `btc-updown-5m-${Math.floor(Date.now() / 300_000) * 300}`;
+  globalThis.fetch = async (url) => {
+    const address = String(url);
+    requestedUrls.push(address);
+    if (address.includes('?slug=')) return jsonResponse([]);
+    return jsonResponse([
+      {
+        question: 'Bitcoin Up or Down 5m',
+        slug: currentRoundSlug,
+        active: true,
+        closed: false,
+        outcomes: ['Up', 'Down'],
+        clobTokenIds: ['up-token', 'down-token'],
+        endDate: new Date(Date.now() + 60_000).toISOString(),
+      },
+    ]);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const market = await fetchActiveMarket();
+  assert.equal(market.slug, currentRoundSlug);
+  assert.equal(requestedUrls.length, 2);
+  assert.ok(requestedUrls[0].includes(`slug=${currentRoundSlug}`));
+  assert.ok(requestedUrls[1].includes('active=true&closed=false&limit=200'));
+});
+
 test('Gamma reports market-selection counts when an active market has no token pair', async (t) => {
   const originalConsoleError = console.error;
   const errorLogs = [];
