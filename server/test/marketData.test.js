@@ -248,6 +248,7 @@ test('Gamma reports market-selection counts when an active market has no token p
 
 test('Gamma discovers supported coins across 5m, 15m, and 1h markets', async (t) => {
   const now = Date.now();
+  const requestedUrls = [];
   const fixtures = [
     { coin: 'Bitcoin', symbol: 'btc', timeframe: '5m', duration: 5 * 60_000 },
     { coin: 'Ethereum', symbol: 'eth', timeframe: '15m', duration: 15 * 60_000 },
@@ -255,6 +256,7 @@ test('Gamma discovers supported coins across 5m, 15m, and 1h markets', async (t)
   ];
   globalThis.fetch = async (url) => {
     const address = String(url);
+    requestedUrls.push(address);
     if (!address.includes('/markets?')) throw new Error(`Unexpected request: ${address}`);
     const offset = Number(new URL(address).searchParams.get('offset'));
     if (offset !== 0) return jsonResponse([]);
@@ -281,6 +283,7 @@ test('Gamma discovers supported coins across 5m, 15m, and 1h markets', async (t)
     ['BTC:5m', 'ETH:15m', 'SOL:1h'],
   );
   assert.equal(markets.find((market) => market.coin === 'ETH').upTokenId, 'eth-up');
+  assert.ok(requestedUrls.some((url) => url.includes('slug=eth-updown-15m-')));
 });
 
 test('market snapshots keep symbols and timeframe candles isolated', async (t) => {

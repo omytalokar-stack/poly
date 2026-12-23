@@ -595,25 +595,59 @@ export async function fetchActiveMarkets(force = false) {
     return activeMarketsCache.markets;
   }
 
-  const pages = await Promise.allSettled(
-    Array.from({ length: MAX_MARKET_PAGES }, (_, page) =>
-      trackedRequest(
-        'gamma',
-        `${GAMMA}/markets?active=true&closed=false&limit=${MARKET_PAGE_SIZE}&offset=${page * MARKET_PAGE_SIZE}`,
-      ),
+  const now = Date.now();
+  const targetedMarkets = [];
+  const targetedResults = await Promise.allSettled(
+    COINS.flatMap((coin) =>
+      Object.entries(TIMEFRAMES).map(([timeframe, details]) => {
+        const durationMs = details.minutes * 60 * 1000;
+        const roundStartSeconds =
+          Math.floor(now / durationMs) * (durationMs / 1000);
+        const slug = `${coin.coin.toLowerCase()}-updown-${timeframe}-${roundStartSeconds}`;
+        return trackedRequest(
+          'gamma',
+          `${GAMMA}/markets?slug=${encodeURIComponent(slug)}&active=true&closed=false&limit=5`,
+        );
+      }),
     ),
   );
-  const payloads = pages
-    .filter((result) => result.status === 'fulfilled')
-    .flatMap((result) => result.value);
-  if (!payloads.length) {
-    const failure = pages.find((result) => result.status === 'rejected')?.reason;
-    throw new Error(`Unable to discover active Polymarket markets: ${failure?.message || 'empty response'}`);
+  targetedMarkets.push(
+    ...targetedResults
+      .filter((result) => result.status === 'fulfilled')
+      .flatMap((result) => result.value),
+  );
+  let selectedMarkets = selectMarkets(targetedMarkets).markets;
+  const allMarketRecords = [...targetedMarkets];
+
+  if (selectedMarkets.length < MAX_SCANNED_MARKETS) {
+    const pages = await Promise.allSettled(
+      Array.from({ length: MAX_MARKET_PAGES }, (_, page) =>
+        trackedRequest(
+          'gamma',
+          `${GAMMA}/markets?active=true&closed=false&limit=${MARKET_PAGE_SIZE}&offset=${page * MARKET_PAGE_SIZE}`,
+        ),
+      ),
+    );
+    const payloads = pages
+      .filter((result) => result.status === 'fulfilled')
+      .flatMap((result) => result.value);
+    if (
+      !payloads.length &&
+      !selectedMarkets.length &&
+      pages.every((result) => result.status === 'rejected')
+    ) {
+      const failure =
+        pages.find((result) => result.status === 'rejected')?.reason ||
+        targetedResults.find((result) => result.status === 'rejected')?.reason;
+      throw new Error(`Unable to discover active Polymarket markets: ${failure?.message || 'empty response'}`);
+    }
+    allMarketRecords.push(...payloads);
+    selectedMarkets = selectMarkets(allMarketRecords).markets;
   }
 
-  const { markets, diagnostics } = selectMarkets(payloads);
-  const activeMarkets = markets.slice(0, MAX_SCANNED_MARKETS);
+  const activeMarkets = selectedMarkets.slice(0, MAX_SCANNED_MARKETS);
   if (!activeMarkets.length) {
+    const diagnostics = selectMarkets(allMarketRecords).diagnostics;
     const message =
       `No supported active crypto Up or Down markets found ` +
       `(records=${diagnostics.records}, matching=${diagnostics.matchingMarkets}, ` +
