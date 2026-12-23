@@ -10,6 +10,7 @@ import {
 
 const primary = 'https://data-api.binance.vision';
 const fallback = 'https://api.binance.com';
+const bybit = 'https://api.bybit.com';
 const originalFetch = globalThis.fetch;
 
 function jsonResponse(body, status = 200) {
@@ -33,6 +34,31 @@ function mockMarketResponse(url) {
   });
 }
 
+function mockBybitResponse(url) {
+  if (url.includes('/v5/market/kline')) {
+    const intervalMinutes = Number(new URL(url).searchParams.get('interval'));
+    const intervalMs = intervalMinutes * 60_000;
+    const latestOpenTime = Math.floor(Date.now() / intervalMs) * intervalMs;
+    const list = Array.from({ length: 30 }, (_, index) => {
+      const openTime = latestOpenTime - index * intervalMs;
+      return [String(openTime), '100', '101', '99', '100', '10', '1000'];
+    });
+    return jsonResponse({
+      retCode: 0,
+      retMsg: 'OK',
+      result: { category: 'spot', symbol: 'BTCUSDT', list },
+    });
+  }
+  return jsonResponse({
+    retCode: 0,
+    retMsg: 'OK',
+    result: {
+      b: [['100', '2']],
+      a: [['101', '3']],
+    },
+  });
+}
+
 test('Binance uses data-api first and falls back to api.binance.com on upstream errors', async (t) => {
   const requestedUrls = [];
   globalThis.fetch = async (url) => {
@@ -46,6 +72,7 @@ test('Binance uses data-api first and falls back to api.binance.com on upstream 
   });
 
   const snapshot = await fetchBinanceSnapshot();
+  assert.deepEqual(Object.keys(snapshot).sort(), ['asks', 'bids', 'candles1m', 'candles5m']);
   assert.equal(snapshot.candles1m.length, 30);
   assert.equal(snapshot.candles5m.length, 30);
   assert.equal(requestedUrls.filter((url) => url.startsWith(primary)).length, 3);
@@ -53,7 +80,7 @@ test('Binance uses data-api first and falls back to api.binance.com on upstream 
   assert.ok(requestedUrls.every((url) => /\/api\/v3\/(klines|depth)\?/.test(url)));
 });
 
-test('Binance 418 and 429 pause future requests and log HTTP status', async (t) => {
+test('Binance 418 and 429 cooldowns use Bybit data without skipping the snapshot', async (t) => {
   const originalDateNow = Date.now;
   const originalRandom = Math.random;
   const originalConsoleError = console.error;
@@ -72,15 +99,28 @@ test('Binance 418 and 429 pause future requests and log HTTP status', async (t) 
   for (const status of [418, 429]) {
     const requestedUrls = [];
     globalThis.fetch = async (url) => {
-      requestedUrls.push(String(url));
-      return jsonResponse({ error: 'rate limited' }, status);
+      const address = String(url);
+      requestedUrls.push(address);
+      if (address.startsWith(primary)) {
+        return jsonResponse({ error: 'rate limited' }, status);
+      }
+      if (address.startsWith(bybit)) return mockBybitResponse(address);
+      throw new Error(`Unexpected request: ${address}`);
     };
 
-    await assert.rejects(fetchBinanceSnapshot(), new RegExp(`HTTP ${status}`));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const requestsAtRateLimit = requestedUrls.length;
-    assert.ok(requestsAtRateLimit > 0);
-    assert.ok(requestedUrls.every((url) => url.startsWith(primary)));
+    const snapshot = await fetchBinanceSnapshot();
+    assert.equal(snapshot.candles1m.length, 30);
+    assert.equal(snapshot.candles5m.length, 30);
+    assert.deepEqual(snapshot.bids, [[100, 2]]);
+    assert.deepEqual(snapshot.asks, [[101, 3]]);
+    assert.ok(
+      snapshot.candles1m.every(
+        (candle, index, candles) => index === 0 || candle.openTime > candles[index - 1].openTime,
+      ),
+    );
+    assert.equal(requestedUrls.filter((url) => url.startsWith(primary)).length, 1);
+    assert.equal(requestedUrls.filter((url) => url.startsWith(fallback)).length, 0);
+    assert.equal(requestedUrls.filter((url) => url.startsWith(bybit)).length, 3);
     assert.ok(
       errorLogs.some(
         (line) =>
@@ -88,15 +128,30 @@ test('Binance 418 and 429 pause future requests and log HTTP status', async (t) 
           line.includes(`HTTP ${status}`),
       ),
     );
-
-    await assert.rejects(fetchBinanceSnapshot(), /paused for 120s/);
-    assert.equal(requestedUrls.length, requestsAtRateLimit);
     assert.equal(
       getPublicConnectionStates().find((service) => service.id === 'binance').status,
       'degraded',
     );
+    assert.match(
+      getPublicConnectionStates().find((service) => service.id === 'binance').note,
+      /Bybit public market-data fallback/,
+    );
+
+    const requestsBeforeCooldownSnapshot = requestedUrls.length;
+    const cooldownSnapshot = await fetchBinanceSnapshot();
+    assert.equal(cooldownSnapshot.candles1m.length, 30);
+    assert.equal(
+      requestedUrls.filter((url) => url.startsWith(primary)).length,
+      1,
+    );
+    assert.equal(
+      requestedUrls.filter((url) => url.startsWith(bybit)).length,
+      6,
+    );
+    assert.equal(requestedUrls.length, requestsBeforeCooldownSnapshot + 3);
     timeOffset += 6 * 60 * 1000;
   }
+  timeOffset += 10 * 60 * 1000;
 });
 
 for (const [label, outcomes, clobTokenIds] of [

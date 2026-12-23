@@ -4,6 +4,7 @@ const BINANCE_BASES = [
   'https://data-api.binance.vision',
   'https://api.binance.com',
 ];
+const BYBIT = 'https://api.bybit.com';
 const GAMMA = 'https://gamma-api.polymarket.com';
 const CLOB = 'https://clob.polymarket.com';
 const REQUEST_TIMEOUT_MS = 8000;
@@ -14,6 +15,7 @@ let binanceCooldownUntil = 0;
 let lastClobHealthProbeAt = 0;
 let clobHealthProbePromise = null;
 let lastGammaSelectionFailure = null;
+let lastBinanceFallbackReason = null;
 
 const services = new Map([
   ['binance', { status: 'offline', latencyMs: 0, lastSyncAt: 0 }],
@@ -278,29 +280,127 @@ function selectFiveMinuteMarket(payload) {
   return { market: candidates[0] || null, diagnostics };
 }
 
-export async function fetchBinanceSnapshot() {
-  const [oneMinute, fiveMinute, depth] = await Promise.all([
-    requestBinance('/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=30'),
-    requestBinance('/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=30'),
-    requestBinance('/api/v3/depth?symbol=BTCUSDT&limit=20'),
-  ]);
+function createSnapshot(oneMinute, fiveMinute, depth) {
   if (!Array.isArray(oneMinute) || !Array.isArray(fiveMinute)) {
-    throw new Error('Binance returned an invalid kline response.');
+    throw new Error('Market data provider returned an invalid kline response.');
   }
 
-  const buffered1m = candles1m.append(oneMinute);
-  const buffered5m = candles5m.append(fiveMinute);
   const bids = Array.isArray(depth.bids) ? depth.bids.slice(0, 20) : [];
   const asks = Array.isArray(depth.asks) ? depth.asks.slice(0, 20) : [];
   if (!bids.length || !asks.length) {
-    throw new Error('Binance returned an empty order book.');
+    throw new Error('Market data provider returned an empty order book.');
   }
   return {
-    candles1m: buffered1m,
-    candles5m: buffered5m,
+    candles1m: candles1m.append(oneMinute),
+    candles5m: candles5m.append(fiveMinute),
     bids: bids.map(([price, quantity]) => [Number(price), Number(quantity)]),
     asks: asks.map(([price, quantity]) => [Number(price), Number(quantity)]),
   };
+}
+
+async function fetchBinanceSnapshotPrimary() {
+  const oneMinute = await requestBinance(
+    '/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=30',
+  );
+  const fiveMinute = await requestBinance(
+    '/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=30',
+  );
+  const depth = await requestBinance('/api/v3/depth?symbol=BTCUSDT&limit=20');
+  return createSnapshot(oneMinute, fiveMinute, depth);
+}
+
+async function fetchBybitResult(path) {
+  try {
+    const response = await fetchJson(`${BYBIT}${path}`);
+    if (response?.retCode !== 0 || !response.result) {
+      const error = new Error(
+        `Bybit returned retCode ${response?.retCode ?? 'missing'}: ${response?.retMsg || 'invalid response'}`,
+      );
+      error.providerCode = response?.retCode;
+      throw error;
+    }
+    return response.result;
+  } catch (error) {
+    logRequestFailure(`Bybit REST ${path}`, error);
+    throw error;
+  }
+}
+
+function normalizeBybitKlines(result, intervalMinutes) {
+  if (!Array.isArray(result?.list) || !result.list.length) {
+    throw new Error('Bybit returned an empty kline list.');
+  }
+
+  return result.list
+    .map((row) => {
+      if (!Array.isArray(row) || row.length < 6) {
+        throw new Error('Bybit returned a malformed kline row.');
+      }
+      const openTime = Number(row[0]);
+      const values = row.slice(1, 6).map(Number);
+      if (!Number.isFinite(openTime) || values.some((value) => !Number.isFinite(value))) {
+        throw new Error('Bybit returned non-numeric kline values.');
+      }
+      return [
+        openTime,
+        ...row.slice(1, 6),
+        openTime + intervalMinutes * 60 * 1000 - 1,
+      ];
+    })
+    .sort((a, b) => a[0] - b[0]);
+}
+
+async function fetchBybitSnapshot() {
+  const [oneMinuteResult, fiveMinuteResult, orderbook] = await Promise.all([
+    fetchBybitResult('/v5/market/kline?category=spot&symbol=BTCUSDT&interval=1&limit=30'),
+    fetchBybitResult('/v5/market/kline?category=spot&symbol=BTCUSDT&interval=5&limit=30'),
+    fetchBybitResult('/v5/market/orderbook?category=spot&symbol=BTCUSDT&limit=20'),
+  ]);
+  const oneMinute = normalizeBybitKlines(oneMinuteResult, 1);
+  const fiveMinute = normalizeBybitKlines(fiveMinuteResult, 5);
+  return createSnapshot(oneMinute, fiveMinute, {
+    bids: orderbook.b,
+    asks: orderbook.a,
+  });
+}
+
+export async function fetchBinanceSnapshot() {
+  try {
+    const snapshot = await fetchBinanceSnapshotPrimary();
+    lastBinanceFallbackReason = null;
+    return snapshot;
+  } catch (binanceError) {
+    const reason = binanceError.cooldown
+      ? 'cooldown'
+      : Number.isInteger(binanceError.status)
+        ? `HTTP ${binanceError.status}`
+        : failureKind(binanceError);
+    const previous = services.get('binance');
+    updateBinanceStatus(
+      'degraded',
+      previous?.latencyMs || 0,
+      `Binance ${reason}; using Bybit public market-data fallback`,
+      previous?.lastSyncAt || 0,
+    );
+    if (reason !== lastBinanceFallbackReason) {
+      console.warn(
+        `[market-data] Binance snapshot unavailable (${reason}); switching to Bybit public fallback`,
+      );
+      lastBinanceFallbackReason = reason;
+    }
+
+    try {
+      return await fetchBybitSnapshot();
+    } catch (bybitError) {
+      console.error(
+        `[market-data] Binance and Bybit snapshots unavailable: ${binanceError.message}; ${bybitError.message}`,
+      );
+      throw new Error(
+        `Binance failed (${binanceError.message}); Bybit fallback failed (${bybitError.message})`,
+        { cause: bybitError },
+      );
+    }
+  }
 }
 
 export async function fetchActiveMarket() {
