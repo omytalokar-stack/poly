@@ -25,7 +25,7 @@ export function OrdersView({
 }: OrdersViewProps) {
   if (loading && !summary) {
     return (
-      <div className="flex flex-col gap-4 px-4 pt-5 pb-28">
+      <div className="flex flex-col gap-4 px-4 pt-5 pb-28 md:gap-6 md:px-8 md:pt-8 md:pb-8">
         <div className="h-7 w-32 animate-pulse rounded-lg bg-slate-200/70" />
         <div className="grid grid-cols-2 gap-3">
           <div className="surface-card h-28 animate-pulse p-5" />
@@ -44,7 +44,7 @@ export function OrdersView({
     totalTrades > 0 ? Math.round((summary.todayWins / totalTrades) * 100) : 0;
 
   return (
-    <div className="animate-fade-up flex flex-col gap-4 px-4 pt-5 pb-28">
+    <div className="animate-fade-up flex flex-col gap-4 px-4 pt-5 pb-28 md:gap-6 md:px-8 md:pt-8 md:pb-8">
       {/* Header */}
       <header className="flex items-end justify-between gap-3">
         <div>

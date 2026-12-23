@@ -54,6 +54,35 @@ async function fetchJson(url) {
   }
 }
 
+function failureKind(error) {
+  if (Number.isInteger(error?.status)) return `HTTP ${error.status}`;
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') return 'timeout';
+  return 'network/response error';
+}
+
+function logRequestFailure(serviceName, error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`[market-data] ${serviceName} failed (${failureKind(error)}): ${message}`);
+}
+
+function markServiceHealthy(serviceId, latencyMs) {
+  services.set(serviceId, {
+    status: 'healthy',
+    latencyMs,
+    lastSyncAt: Date.now(),
+  });
+}
+
+function markServiceFailure(serviceId, latencyMs, error) {
+  const previous = services.get(serviceId);
+  services.set(serviceId, {
+    status: previous?.lastSyncAt ? 'degraded' : 'offline',
+    latencyMs,
+    lastSyncAt: previous?.lastSyncAt || 0,
+    note: error instanceof Error ? error.message : String(error),
+  });
+}
+
 function updateBinanceStatus(status, latencyMs, note, lastSyncAt) {
   const previous = services.get('binance');
   services.set('binance', {
@@ -100,6 +129,7 @@ async function requestBinance(path) {
       return result;
     } catch (error) {
       lastError = error;
+      logRequestFailure('Binance REST request', error);
       if (error.status === 418 || error.status === 429) {
         const now = Date.now();
         if (now >= binanceCooldownUntil) {
@@ -144,19 +174,11 @@ async function trackedRequest(serviceId, url) {
   const startedAt = Date.now();
   try {
     const data = await fetchJson(url);
-    services.set(serviceId, {
-      status: 'healthy',
-      latencyMs: Date.now() - startedAt,
-      lastSyncAt: Date.now(),
-    });
+    markServiceHealthy(serviceId, Date.now() - startedAt);
     return data;
   } catch (error) {
-    const previous = services.get(serviceId);
-    services.set(serviceId, {
-      status: previous?.lastSyncAt ? 'degraded' : 'offline',
-      latencyMs: Date.now() - startedAt,
-      lastSyncAt: previous?.lastSyncAt || 0,
-    });
+    logRequestFailure(defaultHealthDetails[serviceId].name, error);
+    markServiceFailure(serviceId, Date.now() - startedAt, error);
     throw new Error(`${defaultHealthDetails[serviceId].name}: ${error.message}`, {
       cause: error,
     });
@@ -168,7 +190,12 @@ function parseArray(value) {
   if (typeof value !== 'string') return [];
   try {
     const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : [];
+    if (Array.isArray(parsed)) return parsed;
+    if (typeof parsed === 'string') {
+      const nested = JSON.parse(parsed);
+      return Array.isArray(nested) ? nested : [];
+    }
+    return [];
   } catch {
     return [];
   }
@@ -193,7 +220,10 @@ function selectFiveMinuteMarket(payload) {
       if (!fiveMinuteBitcoin || market.closed === true || market.active === false) return null;
 
       const outcomes = parseArray(market.outcomes);
-      const tokenIds = parseArray(market.clobTokenIds || market.clob_token_ids);
+      const camelCaseTokenIds = parseArray(market.clobTokenIds);
+      const tokenIds = camelCaseTokenIds.length
+        ? camelCaseTokenIds
+        : parseArray(market.clob_token_ids);
       const tokens = Array.isArray(market.tokens) ? market.tokens : [];
       let upTokenId = '';
       let downTokenId = '';
@@ -269,22 +299,44 @@ export async function fetchActiveMarket() {
 }
 
 async function fetchClobNumber(path, key) {
-  const result = await trackedRequest('clob', `${CLOB}${path}`);
-  const value = Number(result?.[key]);
-  if (!Number.isFinite(value)) throw new Error(`CLOB returned an invalid ${key} value.`);
+  const result = await fetchJson(`${CLOB}${path}`);
+  const rawValue = result?.[key];
+  const value = Number(rawValue);
+  if (rawValue === null || rawValue === undefined || rawValue === '' || !Number.isFinite(value)) {
+    throw new Error(`CLOB returned an invalid ${key} value.`);
+  }
   return value;
 }
 
 export async function fetchMarketOdds(market) {
   const up = encodeURIComponent(market.upTokenId);
   const down = encodeURIComponent(market.downTokenId);
-  const [upPrice, downPrice, upMid, downMid, spread] = await Promise.all([
-    fetchClobNumber(`/price?token_id=${up}&side=BUY`, 'price'),
-    fetchClobNumber(`/price?token_id=${down}&side=BUY`, 'price'),
-    fetchClobNumber(`/midpoint?token_id=${up}`, 'mid'),
-    fetchClobNumber(`/midpoint?token_id=${down}`, 'mid'),
-    fetchClobNumber(`/spread?token_id=${up}`, 'spread'),
-  ]);
+  const requests = [
+    ['CLOB /price (UP)', () => fetchClobNumber(`/price?token_id=${up}&side=BUY`, 'price')],
+    ['CLOB /price (DOWN)', () => fetchClobNumber(`/price?token_id=${down}&side=BUY`, 'price')],
+    ['CLOB /midpoint (UP)', () => fetchClobNumber(`/midpoint?token_id=${up}`, 'mid')],
+    ['CLOB /midpoint (DOWN)', () => fetchClobNumber(`/midpoint?token_id=${down}`, 'mid')],
+    ['CLOB /spread', () => fetchClobNumber(`/spread?token_id=${up}`, 'spread')],
+  ];
+  const startedAt = Date.now();
+  const results = await Promise.allSettled(requests.map(([, request]) => request()));
+  const failures = results
+    .map((result, index) => ({ result, endpoint: requests[index][0] }))
+    .filter(({ result }) => result.status === 'rejected');
+
+  if (failures.length) {
+    for (const { endpoint, result } of failures) {
+      logRequestFailure(`Polymarket ${endpoint}`, result.reason);
+    }
+    const error = failures[0].result.reason;
+    markServiceFailure('clob', Date.now() - startedAt, error);
+    throw new Error(`Polymarket CLOB API: ${error.message}`, { cause: error });
+  }
+
+  markServiceHealthy('clob', Date.now() - startedAt);
+  const [upPrice, downPrice, upMid, downMid, spread] = results.map(
+    (result) => result.value,
+  );
   return {
     upCents: Math.round(upPrice * 100),
     downCents: Math.round(downPrice * 100),

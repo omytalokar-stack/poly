@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BottomNav } from './components/BottomNav';
+import { BottomNav, DesktopNav } from './components/BottomNav';
 import { Toast, type ToastMessage, type ToastTone } from './components/Toast';
 import { useVisibilityPolling } from './hooks/useVisibilityPolling';
 import {
@@ -254,64 +254,66 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-dvh w-full md:py-6 md:px-4 flex items-start justify-center">
-      {/* Mobile-first app shell (max-w-md centered with subtle frame on desktop) */}
-      <div className="relative flex min-h-dvh w-full max-w-md flex-col bg-[#F8FAFC] md:min-h-[calc(100dvh-3rem)] md:rounded-[34px] md:border md:border-white/90 md:shadow-[0_24px_60px_-20px_rgba(15,23,42,0.16),0_4px_12px_-4px_rgba(15,23,42,0.06)]">
+    <div className="min-h-dvh w-full bg-[#EEF2F7] md:flex">
+      <DesktopNav activeTab={activeTab} onSelect={handleSelectTab} />
+      <div className="relative flex min-h-dvh w-full max-w-md flex-col bg-[#F8FAFC] md:ml-64 md:min-h-dvh md:max-w-none md:flex-1">
         <Toast toast={toast} />
         {apiError && (
           <div
             role="alert"
-            className="mx-4 mt-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700"
+            className="mx-4 mt-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 md:mx-auto md:w-full md:max-w-7xl"
           >
             {apiError}
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto no-scrollbar">
-          {activeTab === 'home' && (
-            <HomeView
-              openTrades={openTrades}
-              currency={currency}
-              mode={mode}
-              botRunning={botRunning}
-              loading={initialLoading}
-            />
-          )}
+        <main className="flex-1 overflow-y-auto no-scrollbar md:px-6 md:py-6">
+          <div className="mx-auto w-full max-w-7xl">
+            {activeTab === 'home' && (
+              <HomeView
+                openTrades={openTrades}
+                currency={currency}
+                mode={mode}
+                botRunning={botRunning}
+                loading={initialLoading}
+              />
+            )}
 
-          {activeTab === 'signals' && (
-            <SignalsView signals={signals} loading={initialLoading} />
-          )}
+            {activeTab === 'signals' && (
+              <SignalsView signals={signals} loading={initialLoading} />
+            )}
 
-          {activeTab === 'orders' && !showHistory && (
-            <OrdersView
-              summary={ordersSummary}
-              currency={currency}
-              loading={initialLoading}
-              onOpenHistory={() => setShowHistory(true)}
-            />
-          )}
+            {activeTab === 'orders' && !showHistory && (
+              <OrdersView
+                summary={ordersSummary}
+                currency={currency}
+                loading={initialLoading}
+                onOpenHistory={() => setShowHistory(true)}
+              />
+            )}
 
-          {activeTab === 'orders' && showHistory && (
-            <HistoryView
-              currency={currency}
-              onBack={() => setShowHistory(false)}
-            />
-          )}
+            {activeTab === 'orders' && showHistory && (
+              <HistoryView
+                currency={currency}
+                onBack={() => setShowHistory(false)}
+              />
+            )}
 
-          {activeTab === 'profile' && (
-            <ProfileView
-              profile={profile}
-              currency={currency}
-              loading={initialLoading}
-              onToggleBot={handleToggleBot}
-              onToggleMode={handleToggleMode}
-              onUpdateSettings={handleUpdateSettings}
-              onRunSnapshot={handleRunSnapshot}
-              onTestConnections={handleTestConnections}
-              onExportCsv={handleExportCsv}
-              onClearSkipLogs={handleClearSkipLogs}
-            />
-          )}
+            {activeTab === 'profile' && (
+              <ProfileView
+                profile={profile}
+                currency={currency}
+                loading={initialLoading}
+                onToggleBot={handleToggleBot}
+                onToggleMode={handleToggleMode}
+                onUpdateSettings={handleUpdateSettings}
+                onRunSnapshot={handleRunSnapshot}
+                onTestConnections={handleTestConnections}
+                onExportCsv={handleExportCsv}
+                onClearSkipLogs={handleClearSkipLogs}
+              />
+            )}
+          </div>
         </main>
 
         <BottomNav activeTab={activeTab} onSelect={handleSelectTab} />

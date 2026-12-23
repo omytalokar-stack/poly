@@ -87,7 +87,7 @@ export function ProfileView({
 
   if (loading && !profile) {
     return (
-      <div className="flex flex-col gap-4 px-4 pt-5 pb-28">
+      <div className="flex flex-col gap-4 px-4 pt-5 pb-28 md:gap-6 md:px-8 md:pt-8 md:pb-8">
         <div className="surface-card h-36 animate-pulse p-5" />
         <div className="surface-card h-64 animate-pulse p-5" />
         <div className="surface-card h-56 animate-pulse p-5" />
@@ -137,9 +137,9 @@ export function ProfileView({
   };
 
   return (
-    <div className="animate-fade-up flex flex-col gap-4 px-4 pt-5 pb-28">
+    <div className="animate-fade-up flex flex-col gap-4 px-4 pt-5 pb-28 md:grid md:grid-cols-2 md:items-start md:gap-6 md:px-8 md:pt-8 md:pb-8">
       {/* Page Title */}
-      <header className="flex items-end justify-between">
+      <header className="flex items-end justify-between md:col-span-2">
         <div>
           <h1 className="text-[22px] font-extrabold tracking-tight text-slate-900">
             Profile
@@ -151,7 +151,7 @@ export function ProfileView({
       </header>
 
       {/* 1. Identity Header Card */}
-      <section className="surface-card flex flex-col gap-4 p-5">
+      <section className="surface-card flex flex-col gap-4 p-5 md:col-span-2">
         <div className="flex items-center gap-3.5">
           {/* Cute Avatar with fallback */}
           <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-[20px] bg-gradient-to-br from-emerald-50 via-white to-indigo-50 ring-2 ring-indigo-100">

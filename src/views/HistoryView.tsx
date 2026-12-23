@@ -60,7 +60,7 @@ export function HistoryView({ currency, onBack }: HistoryViewProps) {
   const isProfitTab = side === 'profit';
 
   return (
-    <div className="animate-fade-up flex flex-col gap-4 px-4 pt-5 pb-28">
+    <div className="animate-fade-up flex flex-col gap-4 px-4 pt-5 pb-28 md:gap-6 md:px-8 md:pt-8 md:pb-8">
       {/* Header with Back Button */}
       <header className="flex items-center gap-2.5">
         <button

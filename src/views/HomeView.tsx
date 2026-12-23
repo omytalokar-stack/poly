@@ -37,7 +37,7 @@ export function HomeView({
   const visibleTrades = botRunning ? openTrades : [];
 
   return (
-    <div className="animate-fade-up flex flex-col gap-5 px-4 pt-5 pb-28">
+    <div className="animate-fade-up flex flex-col gap-5 px-4 pt-5 pb-28 md:gap-6 md:px-8 md:pt-8 md:pb-8">
       {/* Minimal Header: Brand badge + pulsing mode dot */}
       <header className="flex items-center justify-between gap-3">
         <BrandMark />
