@@ -56,5 +56,8 @@ test('Mongo models cover the required paper trading and daily snapshot data', ()
   assert.ok(BotConfig.schema.path('pollingIntervalMs'));
   assert.ok(BotConfig.schema.path('openPositionCount'));
   assert.ok(BotConfig.schema.path('dailyNetRealizedUsd'));
+  assert.ok(BotConfig.schema.path('dailyStartBalanceUsd'));
+  assert.ok(BotConfig.schema.path('dailyPeakRealizedUsd'));
+  assert.ok(BotConfig.schema.path('dailyProfitLocked'));
   assert.ok(BotConfig.schema.path('riskDateKey'));
 });

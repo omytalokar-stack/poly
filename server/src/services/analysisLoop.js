@@ -230,9 +230,10 @@ export async function runAnalysisTick() {
         if (result.skip || !result.context) continue;
         const existing = await Order.exists({ marketSlug: market.slug });
         if (existing) continue;
-        const opened = await openPaperTrade(result.context, botConfig);
+        const opened = await openPaperTrade(result.context);
         if (!opened.opened && opened.reason) {
           await recordMarketSkipOnce(market, opened.reason, opened.message);
+          result.skip = { code: opened.reason, message: opened.message };
         }
       }
     }
