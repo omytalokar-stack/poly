@@ -21,6 +21,7 @@ test('all frontend API paths and HTTP methods are registered', () => {
     'PATCH /settings',
     'POST /bot/toggle',
     'POST /bot/mode',
+    'GET /bot/preflight',
     'POST /snapshots/run',
     'POST /health/test-all',
     'DELETE /logs/skips',

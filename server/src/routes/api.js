@@ -18,6 +18,7 @@ import {
   takeDailySnapshot,
 } from '../services/paperEngine.js';
 import { executionRouter } from '../services/executionRouter.js';
+import { runLivePreflight } from '../services/livePreflight.js';
 import { getAvailableBalanceUsd } from '../services/polymarketExecutor.js';
 
 export const apiRouter = Router();
@@ -346,6 +347,40 @@ export function createModeSwitchHandler({
   };
 }
 
+export function createLivePreflightHandler({
+  runPreflight = runLivePreflight,
+} = {}) {
+  return async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    let result;
+    try {
+      result = await runPreflight();
+    } catch {
+      return res.status(500).json({
+        summary: { status: 'FAIL', passed: 0, total: 4 },
+        checks: [
+          'Auth & Balance',
+          'Open Positions & Orders',
+          'Scanner Slug Compatibility',
+          'Dry-Run Order Sizing',
+        ].map((name) => ({
+          name,
+          status: 'FAIL',
+          error: 'Preflight could not complete.',
+        })),
+      });
+    }
+    return res.json({
+      summary: result.summary,
+      checks: result.checks.map(({ name, status, error }) => ({
+        name,
+        status,
+        error,
+      })),
+    });
+  };
+}
+
 apiRouter.get('/health/live', (req, res) => {
   res.json({ ok: 1 });
 });
@@ -498,6 +533,10 @@ apiRouter.post('/bot/toggle', asyncRoute(async (req, res) => {
 
 apiRouter.post('/bot/mode', asyncRoute(async (req, res) => {
   return createModeSwitchHandler()(req, res);
+}));
+
+apiRouter.get('/bot/preflight', asyncRoute(async (req, res) => {
+  return createLivePreflightHandler()(req, res);
 }));
 
 apiRouter.post('/snapshots/run', asyncRoute(async (_req, res) => {
