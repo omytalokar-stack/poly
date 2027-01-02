@@ -1,21 +1,24 @@
 import { Activity, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { formatMoney } from '../utils/format';
+import { formatMoney, formatUsdcBalance } from '../utils/format';
 import type {
   CurrencyCode,
   MarketScan,
   RiskGuardState,
+  TradingMode,
 } from '../types/trading';
 
 interface MarketScansPanelProps {
   scans: MarketScan[];
   riskGuard: RiskGuardState | null;
   currency: CurrencyCode;
+  mode: TradingMode;
 }
 
 export function MarketScansPanel({
   scans,
   riskGuard,
   currency,
+  mode,
 }: MarketScansPanelProps) {
   const lossUsed = riskGuard
     ? Math.min(
@@ -28,7 +31,11 @@ export function MarketScansPanel({
     <>
       <section
         className="surface-card flex flex-col gap-3 p-4"
-        aria-label="Daily paper trading risk guard"
+        aria-label={
+          mode === 'live'
+            ? 'Live trading risk guard'
+            : 'Daily paper trading risk guard'
+        }
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -38,54 +45,75 @@ export function MarketScansPanel({
               <ShieldCheck size={17} className="text-emerald-500" />
             )}
             <h2 className="text-sm font-bold text-slate-900">Risk Guard</h2>
-            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">
-              Paper Mode
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              mode === 'live'
+                ? 'bg-emerald-50 text-emerald-700'
+                : 'bg-amber-50 text-amber-700'
+            }`}>
+              {mode === 'live' ? 'Live Mode' : 'Paper Mode'}
             </span>
           </div>
-          <span className="whitespace-nowrap text-[11px] font-semibold tabular-nums text-slate-600">
-            Open {riskGuard?.openPositions ?? 0} / {riskGuard?.maxOpenPositions ?? 3}
-          </span>
-        </div>
-
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[11px] font-medium text-slate-500">
-            Today&apos;s realized P&amp;L
-          </span>
-          <span
-            className={`font-mono text-sm font-bold tabular-nums ${
-              (riskGuard?.dailyNetRealizedUsd ?? 0) < 0
-                ? 'text-red-600'
-                : 'text-emerald-600'
-            }`}
-          >
-            {formatMoney(riskGuard?.dailyNetRealizedUsd ?? 0, currency, {
-              signed: true,
-            })}
-            <span className="ml-1.5 text-[10px] font-semibold text-slate-400">
-              / −{formatMoney(riskGuard?.dailyMaxLossUsd ?? 15, currency)}
+          {mode === 'paper' && (
+            <span className="whitespace-nowrap text-[11px] font-semibold tabular-nums text-slate-600">
+              Open {riskGuard?.openPositions ?? 0} / {riskGuard?.maxOpenPositions ?? 3}
             </span>
-          </span>
+          )}
         </div>
 
-        <div
-          className="h-2 overflow-hidden rounded-full bg-slate-100"
-          role="progressbar"
-          aria-label="Daily loss limit used"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(lossUsed)}
-        >
-          <div
-            className={`h-full rounded-full transition-all duration-500 ${
-              riskGuard?.blocked ? 'bg-red-500' : 'bg-emerald-500'
-            }`}
-            style={{ width: `${lossUsed}%` }}
-          />
-        </div>
+        {mode === 'live' ? (
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500">
+              Available live USDC
+            </span>
+            <span className="font-mono text-sm font-bold tabular-nums text-slate-800">
+              {typeof riskGuard?.availableBalanceUsd === 'number'
+                ? formatUsdcBalance(riskGuard.availableBalanceUsd)
+                : 'Balance not checked'}
+            </span>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px] font-medium text-slate-500">
+                Today&apos;s realized P&amp;L
+              </span>
+              <span
+                className={`font-mono text-sm font-bold tabular-nums ${
+                  (riskGuard?.dailyNetRealizedUsd ?? 0) < 0
+                    ? 'text-red-600'
+                    : 'text-emerald-600'
+                }`}
+              >
+                {formatMoney(riskGuard?.dailyNetRealizedUsd ?? 0, currency, {
+                  signed: true,
+                })}
+                <span className="ml-1.5 text-[10px] font-semibold text-slate-400">
+                  / −{formatMoney(riskGuard?.dailyMaxLossUsd ?? 15, currency)}
+                </span>
+              </span>
+            </div>
+
+            <div
+              className="h-2 overflow-hidden rounded-full bg-slate-100"
+              role="progressbar"
+              aria-label="Daily loss limit used"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(lossUsed)}
+            >
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  riskGuard?.blocked ? 'bg-red-500' : 'bg-emerald-500'
+                }`}
+                style={{ width: `${lossUsed}%` }}
+              />
+            </div>
+          </>
+        )}
 
         {riskGuard?.blockReason && (
           <p className="text-[11px] font-semibold text-red-600">
-            New paper entries paused: {riskGuard.blockReason}
+            New {mode} entries paused: {riskGuard.blockReason}
           </p>
         )}
       </section>

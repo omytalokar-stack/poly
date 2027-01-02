@@ -12,6 +12,7 @@ import {
   runSnapshotNow,
   testAllConnections,
   toggleBotMaster,
+  toggleTradingMode,
   updateSettings,
 } from './services/api';
 import { HomeView } from './views/HomeView';
@@ -152,6 +153,43 @@ export default function App() {
     }
   };
 
+  const handleToggleMode = async (tradingMode: TradingMode) => {
+    try {
+      const result = await toggleTradingMode(tradingMode);
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              mode: result.tradingMode,
+              liveBalanceUsd:
+                result.tradingMode === 'live' ? result.balanceUsd : null,
+            }
+          : prev,
+      );
+      showToast(
+        tradingMode === 'live' ? 'Live Mode enabled' : 'Paper Mode enabled',
+        'success',
+      );
+      void Promise.all([
+        fetchOpenTrades(),
+        fetchOrdersSummary(),
+        fetchSignals(),
+        fetchProfileState(),
+      ])
+        .then(([trades, summary, nextSignals, nextProfile]) => {
+          setOpenTrades(trades);
+          setOrdersSummary(summary);
+          setSignals(nextSignals);
+          setProfile(nextProfile);
+        })
+        .catch((error: unknown) => {
+          setApiError(`Unable to refresh after mode change: ${errorMessage(error)}`);
+        });
+    } catch (error) {
+      showToast(errorMessage(error), 'error');
+    }
+  };
+
   const handleUpdateSettings = async (partial: Partial<BotSettings>) => {
     try {
       const nextSettings = await updateSettings(partial);
@@ -274,6 +312,7 @@ export default function App() {
                 signals={signals}
                 loading={initialLoading}
                 currency={currency}
+                mode={mode}
               />
             )}
 
@@ -299,6 +338,7 @@ export default function App() {
                 currency={currency}
                 loading={initialLoading}
                 onToggleBot={handleToggleBot}
+                onToggleMode={handleToggleMode}
                 onUpdateSettings={handleUpdateSettings}
                 onRunSnapshot={handleRunSnapshot}
                 onTestConnections={handleTestConnections}

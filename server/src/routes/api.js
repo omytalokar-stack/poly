@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
-import { config } from '../config.js';
+import { arePolymarketCredentialsConfigured, config } from '../config.js';
 import { BotConfig, getBotConfig } from '../models/BotConfig.js';
 import { Order } from '../models/Order.js';
 import { SkipLog } from '../models/SkipLog.js';
@@ -17,6 +17,8 @@ import {
   nextSnapshotDate,
   takeDailySnapshot,
 } from '../services/paperEngine.js';
+import { executionRouter } from '../services/executionRouter.js';
+import { getAvailableBalanceUsd } from '../services/polymarketExecutor.js';
 
 export const apiRouter = Router();
 
@@ -31,14 +33,16 @@ const HISTORY_RANGES = {
   month: 30 * DAY_MS,
   year: 365 * DAY_MS,
 };
-const activeOrderModeFilter = config.tradingMode === 'live'
-  ? { mode: 'live' }
-  : { mode: { $ne: 'live' } };
+function activeOrderModeFilter() {
+  return config.tradingMode === 'live'
+    ? { mode: 'live' }
+    : { mode: { $ne: 'live' } };
+}
 
 function settingsPayload(botConfig) {
   return {
-    mode: config.tradingMode,
-    tradingMode: config.tradingMode,
+    mode: botConfig.mode,
+    tradingMode: botConfig.mode,
     currency: botConfig.currency,
     consensusRule: botConfig.minConsensusVotes,
     volumeMultiplier: botConfig.volumeMultiplier,
@@ -170,13 +174,13 @@ async function buildOrdersSummary() {
   const since = new Date(now.getTime() - DAY_MS);
   const [closed, open, botConfig, snapshot] = await Promise.all([
     Order.find({
-      ...activeOrderModeFilter,
+      ...activeOrderModeFilter(),
       status: 'closed',
       closedAt: { $gte: since },
     })
       .select('outcome netPnlUsd')
       .lean(),
-    Order.find({ ...activeOrderModeFilter, status: 'open' })
+    Order.find({ ...activeOrderModeFilter(), status: 'open' })
       .select('side entryCents currentCents stakeUsd')
       .lean(),
     getBotConfig(),
@@ -199,8 +203,8 @@ async function buildOrdersSummary() {
 
   return {
     updatedAt: Date.now(),
-    mode: config.tradingMode,
-    tradingMode: config.tradingMode,
+    mode: botConfig.mode,
+    tradingMode: botConfig.mode,
     todayWins: todayWins.length,
     todayLosses: todayLosses.length,
     liveAvailableProfitUsd: Number(liveAvailableProfitUsd.toFixed(2)),
@@ -295,12 +299,59 @@ function parseSettingsPatch(body, botConfig) {
   return next;
 }
 
+export function createModeSwitchHandler({
+  getBotConfigFn = getBotConfig,
+  hasLiveCredentials = arePolymarketCredentialsConfigured,
+  getAvailableBalance = getAvailableBalanceUsd,
+  setActiveMode = (mode, balanceUsd) => {
+    config.tradingMode = mode;
+    executionRouter.setTradingMode(mode);
+    executionRouter.setLastLiveBalanceUsd(balanceUsd);
+  },
+  minStakeUsd = config.minStakeUsd,
+} = {}) {
+  return async (req, res) => {
+    const mode = req.body?.tradingMode ?? req.body?.mode;
+    if (!['paper', 'live'].includes(mode)) {
+      return res.status(400).json({ error: 'tradingMode must be paper or live.' });
+    }
+
+    let balanceUsd = null;
+    if (mode === 'live') {
+      if (!hasLiveCredentials()) {
+        return res.status(400).json({
+          error: 'Polymarket credentials are not configured on the backend',
+          code: 'LIVE_CREDENTIALS_MISSING',
+        });
+      }
+      try {
+        balanceUsd = await getAvailableBalance();
+      } catch (error) {
+        console.error('[api] Unable to check live USDC balance:', error);
+      }
+      if (!Number.isFinite(balanceUsd) || balanceUsd < minStakeUsd) {
+        return res.status(400).json({
+          error: 'Insufficient USDC balance in real wallet',
+          code: 'INSUFFICIENT_BALANCE',
+          balanceUsd: Number.isFinite(balanceUsd) ? balanceUsd : null,
+        });
+      }
+    }
+
+    const botConfig = await getBotConfigFn();
+    botConfig.mode = mode;
+    await botConfig.save();
+    setActiveMode(mode, balanceUsd);
+    return res.json({ mode, tradingMode: mode, balanceUsd });
+  };
+}
+
 apiRouter.get('/health/live', (req, res) => {
   res.json({ ok: 1 });
 });
 
 apiRouter.get('/trades/open', asyncRoute(async (_req, res) => {
-  const orders = await Order.find({ ...activeOrderModeFilter, status: 'open' })
+  const orders = await Order.find({ ...activeOrderModeFilter(), status: 'open' })
     .sort({ openedAt: 1 })
     .lean();
   res.json(orders.map(orderPayload));
@@ -324,7 +375,7 @@ apiRouter.get('/orders/history', asyncRoute(async (req, res) => {
   }
   const cutoff = new Date(Date.now() - HISTORY_RANGES[range]);
   const trades = await Order.find({
-    ...activeOrderModeFilter,
+    ...activeOrderModeFilter(),
     status: 'closed',
     outcome: side,
     closedAt: { $gte: cutoff },
@@ -345,7 +396,7 @@ apiRouter.get('/orders/history', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.get('/orders/history.csv', asyncRoute(async (_req, res) => {
-  const trades = await Order.find({ ...activeOrderModeFilter, status: 'closed' })
+  const trades = await Order.find({ ...activeOrderModeFilter(), status: 'closed' })
     .sort({ closedAt: -1 })
     .limit(config.maxOrders)
     .lean();
@@ -379,15 +430,18 @@ apiRouter.get('/profile/state', asyncRoute(async (_req, res) => {
     buildConnections(),
     getLatestSnapshot(),
   ]);
-  const cooldownUntil = config.tradingMode === 'live'
+  const cooldownUntil = botConfig.mode === 'live'
     ? botConfig.liveCircuitBreakerUntil
     : botConfig.circuitBreakerUntil;
   const inCooldown = cooldownUntil && cooldownUntil > new Date();
   const skipLogsCount = await SkipLog.countDocuments();
   res.json({
     botRunning: botConfig.running,
-    mode: config.tradingMode,
-    tradingMode: config.tradingMode,
+    mode: botConfig.mode,
+    tradingMode: botConfig.mode,
+    liveBalanceUsd: botConfig.mode === 'live'
+      ? executionRouter.getLastLiveBalanceUsd()
+      : null,
     connections,
     brain: {
       lastAnalysisTickAt: getLastAnalysisTickAt() || Date.now(),
@@ -443,17 +497,7 @@ apiRouter.post('/bot/toggle', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.post('/bot/mode', asyncRoute(async (req, res) => {
-  if (!['paper', 'live'].includes(req.body?.mode)) {
-    return res.status(400).json({ error: 'mode must be paper or live.' });
-  }
-  if (req.body.mode !== config.tradingMode) {
-    return res.status(409).json({
-      error: `Trading mode is fixed at startup. Set TRADING_MODE=${req.body.mode} and restart the backend.`,
-      mode: config.tradingMode,
-      tradingMode: config.tradingMode,
-    });
-  }
-  return res.json({ mode: config.tradingMode, tradingMode: config.tradingMode });
+  return createModeSwitchHandler()(req, res);
 }));
 
 apiRouter.post('/snapshots/run', asyncRoute(async (_req, res) => {

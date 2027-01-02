@@ -4,7 +4,7 @@ import { config } from '../config.js';
 const botConfigSchema = new mongoose.Schema(
   {
     _id: { type: String, default: 'singleton' },
-    mode: { type: String, enum: ['paper'], default: 'paper' },
+    mode: { type: String, enum: ['paper', 'live'], default: 'paper' },
     running: { type: Boolean, default: true },
     currency: { type: String, enum: ['INR', 'USD'], default: 'INR' },
     minConsensusVotes: { type: Number, enum: [5, 6], default: 5 },
@@ -42,7 +42,10 @@ export async function getBotConfig() {
   let botConfig = await BotConfig.findById('singleton');
   if (!botConfig) {
     try {
-      botConfig = await BotConfig.create({ _id: 'singleton' });
+      botConfig = await BotConfig.create({
+        _id: 'singleton',
+        mode: config.tradingMode,
+      });
     } catch (error) {
       if (error?.code !== 11000) throw error;
       botConfig = await BotConfig.findById('singleton');

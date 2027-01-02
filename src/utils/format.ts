@@ -30,6 +30,13 @@ export function formatMoney(
   return `${sign}$${formatted}`;
 }
 
+export function formatUsdcBalance(balanceUsd: number): string {
+  return `$${balanceUsd.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  })}`;
+}
+
 export function formatDualStake(usd: number): string {
   const usdStr = `$${usd.toFixed(usd % 1 === 0 ? 0 : 2)}`;
   const inrVal = Math.round(usd * INR_PER_USD);

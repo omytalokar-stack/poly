@@ -56,6 +56,7 @@ export interface RiskGuardState {
   paperStakeUsd: number;
   blocked: boolean;
   blockReason: string | null;
+  availableBalanceUsd?: number | null;
 }
 
 export interface SignalsPayload {
@@ -163,6 +164,7 @@ export interface BrainHealth {
 export interface ProfileState {
   botRunning: boolean;
   mode: TradingMode;
+  liveBalanceUsd: number | null;
   connections: ServiceConnection[];
   brain: BrainHealth;
   settings: BotSettings;

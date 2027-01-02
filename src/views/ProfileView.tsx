@@ -19,6 +19,7 @@ import {
   formatMoney,
   formatRelativeTime,
   formatSnapshotCountdown,
+  formatUsdcBalance,
 } from '../utils/format';
 import type {
   BotSettings,
@@ -27,6 +28,7 @@ import type {
   HealthStatus,
   PollingIntervalSec,
   ProfileState,
+  TradingMode,
 } from '../types/trading';
 
 interface ProfileViewProps {
@@ -34,6 +36,7 @@ interface ProfileViewProps {
   currency: CurrencyCode;
   loading: boolean;
   onToggleBot: (running: boolean) => Promise<void>;
+  onToggleMode: (mode: TradingMode) => Promise<void>;
   onUpdateSettings: (partial: Partial<BotSettings>) => Promise<void>;
   onRunSnapshot: () => Promise<void>;
   onTestConnections: () => Promise<void>;
@@ -60,6 +63,7 @@ export function ProfileView({
   currency,
   loading,
   onToggleBot,
+  onToggleMode,
   onUpdateSettings,
   onRunSnapshot,
   onTestConnections,
@@ -71,6 +75,7 @@ export function ProfileView({
   const [runningSnapshot, setRunningSnapshot] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
+  const [switchingMode, setSwitchingMode] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -133,6 +138,24 @@ export function ProfileView({
     }
   };
 
+  const handleToggleMode = async (nextMode: TradingMode) => {
+    if (nextMode === mode || switchingMode) return;
+    if (
+      nextMode === 'live' &&
+      !window.confirm(
+        'Enable Live Mode? The bot can place real Polymarket orders using your USDC. This cannot withdraw or transfer funds.',
+      )
+    ) {
+      return;
+    }
+    setSwitchingMode(true);
+    try {
+      await onToggleMode(nextMode);
+    } finally {
+      setSwitchingMode(false);
+    }
+  };
+
   return (
     <div className="animate-fade-up flex flex-col gap-4 px-4 pt-5 pb-28 md:grid md:grid-cols-2 md:items-start md:gap-6 md:px-8 md:pt-8 md:pb-8">
       {/* Page Title */}
@@ -178,17 +201,34 @@ export function ProfileView({
             </div>
 
             <div className="mt-2">
-              <span
-                className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                  isLive
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-amber-500 text-white'
-                }`}
-              >
-                {isLive ? 'Live Mode' : 'Paper Mode'}
-              </span>
+              <div className="inline-flex rounded-xl bg-slate-100 p-1">
+                {(['paper', 'live'] as TradingMode[]).map((nextMode) => (
+                  <button
+                    key={nextMode}
+                    type="button"
+                    aria-pressed={mode === nextMode}
+                    disabled={switchingMode}
+                    onClick={() => void handleToggleMode(nextMode)}
+                    className={`min-h-[34px] rounded-lg px-3 text-xs font-bold transition-all disabled:cursor-wait disabled:opacity-60 ${
+                      mode === nextMode
+                        ? nextMode === 'live'
+                          ? 'bg-emerald-500 text-white shadow-sm'
+                          : 'bg-amber-500 text-white shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    {nextMode === 'live' ? 'Live Mode' : 'Paper Mode'}
+                  </button>
+                ))}
+              </div>
               <p className="mt-1 text-[10px] font-medium text-slate-500">
-                Mode is set by the backend environment
+                {isLive
+                  ? `Real orders enabled · Live USDC balance: ${
+                      profile.liveBalanceUsd === null
+                        ? 'not checked'
+                        : formatUsdcBalance(profile.liveBalanceUsd)
+                    }`
+                  : 'Simulated orders only'}
               </p>
             </div>
           </div>

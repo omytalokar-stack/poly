@@ -1,7 +1,7 @@
 import cron from 'node-cron';
 import mongoose from 'mongoose';
 import { app } from './app.js';
-import { config, validateConfig } from './config.js';
+import { config, validateConfig, validateLiveCredentials } from './config.js';
 import { BotConfig, getBotConfig } from './models/BotConfig.js';
 import { DailySnapshot } from './models/DailySnapshot.js';
 import { Order } from './models/Order.js';
@@ -11,6 +11,7 @@ import {
   reconcileOpenPositionCount,
   takeDailySnapshot,
 } from './services/paperEngine.js';
+import { executionRouter } from './services/executionRouter.js';
 
 mongoose.set('bufferCommands', false);
 mongoose.set('strictQuery', true);
@@ -38,7 +39,15 @@ async function initialize() {
     SkipLog.createIndexes(),
     BotConfig.createIndexes(),
   ]);
-  await getBotConfig();
+  const botConfig = await getBotConfig();
+  if (botConfig.mode === 'live') validateLiveCredentials();
+  config.tradingMode = botConfig.mode;
+  executionRouter.setTradingMode(botConfig.mode);
+  if (botConfig.mode === 'live') {
+    void executionRouter.refreshLiveBalance().catch((error) => {
+      console.error('[server] Unable to refresh live USDC balance:', error);
+    });
+  }
   await reconcileOpenPositionCount();
   startAnalysisLoop();
 

@@ -9,15 +9,16 @@ import {
 } from 'lucide-react';
 import { MarketScansPanel } from '../components/MarketScansPanel';
 import { formatRelativeTime, formatSpotPrice } from '../utils/format';
-import type { CurrencyCode, SignalsPayload } from '../types/trading';
+import type { CurrencyCode, SignalsPayload, TradingMode } from '../types/trading';
 
 interface SignalsViewProps {
   signals: SignalsPayload | null;
   loading: boolean;
   currency: CurrencyCode;
+  mode: TradingMode;
 }
 
-export function SignalsView({ signals, loading, currency }: SignalsViewProps) {
+export function SignalsView({ signals, loading, currency, mode }: SignalsViewProps) {
   if (loading && !signals) {
     return (
       <div className="flex flex-col gap-4 px-4 pt-5 pb-28 md:gap-6 md:px-8 md:pt-8 md:pb-8">
@@ -63,6 +64,7 @@ export function SignalsView({ signals, loading, currency }: SignalsViewProps) {
         scans={signals.scans}
         riskGuard={signals.riskGuard}
         currency={currency}
+        mode={mode}
       />
 
       {/* 1. 5m Consensus Meter */}

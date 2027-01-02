@@ -24,6 +24,26 @@ let tickRunning = false;
 let lastTickAt = 0;
 const recordedMarketSkips = new Map();
 
+async function getModeAwareRiskGuardState() {
+  const riskGuard = await getRiskGuardState();
+  if (config.tradingMode !== 'live') return riskGuard;
+
+  const availableBalanceUsd = executionRouter.getLastLiveBalanceUsd();
+  const balanceUnavailable = !Number.isFinite(availableBalanceUsd);
+  const insufficientBalance =
+    !balanceUnavailable && availableBalanceUsd < config.minStakeUsd;
+  return {
+    ...riskGuard,
+    availableBalanceUsd: balanceUnavailable ? null : availableBalanceUsd,
+    blocked: balanceUnavailable || insufficientBalance,
+    blockReason: balanceUnavailable
+      ? 'LIVE_BALANCE_UNAVAILABLE'
+      : insufficientBalance
+        ? 'INSUFFICIENT_BALANCE'
+        : null,
+  };
+}
+
 function skipSummary(record) {
   if (!record) return null;
   return {
@@ -77,7 +97,7 @@ export async function getLatestAnalysis() {
   const [botConfig, latestSkip, riskGuard] = await Promise.all([
     getBotConfig(),
     getLatestSkip(),
-    getRiskGuardState(),
+    getModeAwareRiskGuardState(),
   ]);
   if (!latestPayload) {
     latestPayload = createUnavailableSignals(
@@ -114,7 +134,7 @@ export async function runAnalysisTick() {
       latestPayload = {
         ...createUnavailableSignals(Date.now(), botConfig.minConsensusVotes),
         scans: [],
-        riskGuard: await getRiskGuardState(),
+        riskGuard: await getModeAwareRiskGuardState(),
         mode: config.tradingMode,
         tradingMode: config.tradingMode,
       };
@@ -130,14 +150,17 @@ export async function runAnalysisTick() {
       latestPayload = {
         ...createUnavailableSignals(Date.now(), botConfig.minConsensusVotes),
         scans: [],
-        riskGuard: await getRiskGuardState(),
+        riskGuard: await getModeAwareRiskGuardState(),
         mode: config.tradingMode,
         tradingMode: config.tradingMode,
       };
       return;
     }
 
-    const openOrders = await Order.find({ status: 'open' })
+    const openOrders = await Order.find({
+      status: 'open',
+      ...(config.tradingMode === 'live' ? { mode: 'live' } : { mode: { $ne: 'live' } }),
+    })
       .select('coin timeframe')
       .lean();
     const marketDataRequests = [
@@ -257,7 +280,7 @@ export async function runAnalysisTick() {
         createUnavailableSignals(Date.now(), botConfig.minConsensusVotes)),
       updatedAt: Date.now(),
       scans,
-      riskGuard: await getRiskGuardState(),
+      riskGuard: await getModeAwareRiskGuardState(),
       mode: config.tradingMode,
       tradingMode: config.tradingMode,
     };

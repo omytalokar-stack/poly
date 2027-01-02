@@ -52,6 +52,7 @@ function getNext10PmIstIso() {
 const mockState = {
   botRunning: true,
   mode: 'paper', // 'paper' | 'live'
+  liveBalanceUsd: 100,
   settings: {
     currency: 'INR',
     consensusRule: 5,
@@ -539,6 +540,8 @@ export async function fetchSignals() {
       paperStakeUsd: 5,
       blocked: false,
       blockReason: null,
+      availableBalanceUsd:
+        mockState.mode === 'live' ? mockState.liveBalanceUsd : null,
     },
   };
 }
@@ -601,6 +604,8 @@ export async function fetchProfileState() {
   return {
     botRunning: mockState.botRunning,
     mode: mockState.mode,
+    liveBalanceUsd:
+      mockState.mode === 'live' ? mockState.liveBalanceUsd : null,
     connections: mockState.connections.map((c) => ({ ...c })),
     brain: { ...mockState.brain },
     settings: { ...mockState.settings },
@@ -632,6 +637,25 @@ export async function toggleBotMaster(running) {
   await delay(100);
   mockState.botRunning = running;
   return { botRunning: mockState.botRunning };
+}
+
+export async function toggleTradingMode(tradingMode) {
+  if (!['paper', 'live'].includes(tradingMode)) {
+    throw new Error('tradingMode must be paper or live.');
+  }
+  if (!USE_MOCK) {
+    return requestJson('/api/bot/mode', {
+      method: 'POST',
+      body: JSON.stringify({ tradingMode }),
+    });
+  }
+  await delay(120);
+  mockState.mode = tradingMode;
+  return {
+    mode: mockState.mode,
+    tradingMode: mockState.mode,
+    balanceUsd: mockState.mode === 'live' ? mockState.liveBalanceUsd : null,
+  };
 }
 
 export async function runSnapshotNow() {

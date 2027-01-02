@@ -148,11 +148,28 @@ export function createExecutionRouter({
   if (!['paper', 'live'].includes(tradingMode)) {
     throw new Error('Execution router mode must be either "paper" or "live".');
   }
+  let activeTradingMode = tradingMode;
+  let lastLiveBalanceUsd = null;
 
   async function getLiveExecutor() {
     if (liveExecutor) return liveExecutor;
     liveExecutor = await import('./polymarketExecutor.js');
     return liveExecutor;
+  }
+
+  async function refreshLiveBalance() {
+    try {
+      const executor = await getLiveExecutor();
+      const balanceUsd = await executor.getAvailableBalanceUsd();
+      if (!Number.isFinite(balanceUsd) || balanceUsd < 0) {
+        throw new Error('Live executor returned an invalid USDC balance.');
+      }
+      lastLiveBalanceUsd = balanceUsd;
+      return balanceUsd;
+    } catch (error) {
+      lastLiveBalanceUsd = null;
+      throw error;
+    }
   }
 
   async function reconcileLiveOrders(executor) {
@@ -230,23 +247,41 @@ export function createExecutionRouter({
   }
 
   return {
-    tradingMode,
+    get tradingMode() {
+      return activeTradingMode;
+    },
+    setTradingMode(mode) {
+      if (!['paper', 'live'].includes(mode)) {
+        throw new Error('Execution router mode must be either "paper" or "live".');
+      }
+      activeTradingMode = mode;
+    },
+    setLastLiveBalanceUsd(balanceUsd) {
+      lastLiveBalanceUsd = balanceUsd;
+    },
+    getLastLiveBalanceUsd() {
+      return lastLiveBalanceUsd;
+    },
+    refreshLiveBalance,
     async reconcile() {
-      if (tradingMode !== 'live') return;
+      if (activeTradingMode !== 'live') return;
       const executor = await getLiveExecutor();
       await reconcileLiveOrders(executor);
     },
     async execute(context) {
-      if (tradingMode === 'paper') return paperExecutor(context);
+      if (activeTradingMode === 'paper') return paperExecutor(context);
 
       const executor = await getLiveExecutor();
-      const [balanceUsd, externalPositions] = await Promise.all([
-        executor.getAvailableBalanceUsd(),
-        executor.getOpenPositions(),
-      ]);
-      if (!Number.isFinite(balanceUsd) || balanceUsd < 0) {
-        throw new Error('Live executor returned an invalid USDC balance.');
+      const balanceUsd = await refreshLiveBalance();
+      if (balanceUsd < config.minStakeUsd) {
+        return {
+          opened: false,
+          reason: 'INSUFFICIENT_BALANCE',
+          balanceUsd,
+          message: `Available live USDC balance is $${balanceUsd.toFixed(2)}, below the $${config.minStakeUsd.toFixed(2)} minimum`,
+        };
       }
+      const externalPositions = await executor.getOpenPositions();
 
       const risk = await readLiveRiskContext(balanceUsd, context, externalPositions);
       if (risk.riskBlock) {
@@ -261,6 +296,7 @@ export function createExecutionRouter({
         return {
           opened: false,
           reason: 'INSUFFICIENT_BALANCE',
+          balanceUsd,
           message: `Available live USDC balance is below the $${config.minStakeUsd.toFixed(2)} minimum`,
         };
       }

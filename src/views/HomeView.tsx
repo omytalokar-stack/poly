@@ -87,6 +87,7 @@ export function HomeView({
         scans={signals?.scans ?? []}
         riskGuard={signals?.riskGuard ?? null}
         currency={currency}
+        mode={mode}
       />
 
       {/* Main Content: ONLY Current Openings */}

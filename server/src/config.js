@@ -48,11 +48,18 @@ export const config = {
   mongoStorageLimitMb: 512,
 };
 
-export function validateConfig() {
-  if (!['paper', 'live'].includes(config.tradingMode)) {
-    throw new Error('TRADING_MODE must be either "paper" or "live".');
-  }
-  if (config.tradingMode === 'live') {
+export function arePolymarketCredentialsConfigured() {
+  return [
+    config.polymarketPrivateKey,
+    config.polymarketFunderAddress,
+    config.polymarketApiKey,
+    config.polymarketApiSecret,
+    config.polymarketApiPassphrase,
+  ].every((value) => value.trim().length > 0);
+}
+
+export function validateLiveCredentials() {
+  if (!arePolymarketCredentialsConfigured()) {
     const required = [
       ['POLYMARKET_PRIVATE_KEY', config.polymarketPrivateKey],
       ['POLYMARKET_FUNDER_ADDRESS', config.polymarketFunderAddress],
@@ -61,9 +68,16 @@ export function validateConfig() {
       ['POLYMARKET_API_PASSPHRASE', config.polymarketApiPassphrase],
     ];
     const missing = required.filter(([, value]) => !value.trim()).map(([name]) => name);
-    if (missing.length) {
-      throw new Error(`TRADING_MODE=live requires: ${missing.join(', ')}.`);
-    }
+    throw new Error(`TRADING_MODE=live requires: ${missing.join(', ')}.`);
+  }
+}
+
+export function validateConfig() {
+  if (!['paper', 'live'].includes(config.tradingMode)) {
+    throw new Error('TRADING_MODE must be either "paper" or "live".');
+  }
+  if (config.tradingMode === 'live') {
+    validateLiveCredentials();
   }
   if (!config.mongoUri) {
     throw new Error('MONGODB_URI is required. Copy server/.env.example to server/.env and configure MongoDB Atlas.');
