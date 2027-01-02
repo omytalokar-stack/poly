@@ -19,7 +19,7 @@ import {
   formatMoney,
   formatRelativeTime,
   formatSnapshotCountdown,
-  formatUsdcBalance,
+  formatUsdBalance,
 } from '../utils/format';
 import type {
   BotSettings,
@@ -143,7 +143,7 @@ export function ProfileView({
     if (
       nextMode === 'live' &&
       !window.confirm(
-        'Enable Live Mode? The bot can place real Polymarket orders using your USDC. This cannot withdraw or transfer funds.',
+        'Enable Live Mode? The bot can place real Polymarket US orders using available USD buying power. This cannot withdraw or transfer funds.',
       )
     ) {
       return;
@@ -223,10 +223,10 @@ export function ProfileView({
               </div>
               <p className="mt-1 text-[10px] font-medium text-slate-500">
                 {isLive
-                  ? `Real orders enabled · Live USDC balance: ${
+                  ? `Real orders enabled · Live USD buying power: ${
                       profile.liveBalanceUsd === null
                         ? 'not checked'
-                        : formatUsdcBalance(profile.liveBalanceUsd)
+                        : formatUsdBalance(profile.liveBalanceUsd)
                     }`
                   : 'Simulated orders only'}
               </p>

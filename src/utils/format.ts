@@ -30,7 +30,7 @@ export function formatMoney(
   return `${sign}$${formatted}`;
 }
 
-export function formatUsdcBalance(balanceUsd: number): string {
+export function formatUsdBalance(balanceUsd: number): string {
   return `$${balanceUsd.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,

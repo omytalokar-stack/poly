@@ -12,13 +12,12 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@polymarket/client": "^0.24.0",
     "compression": "^1.8.1",
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "mongoose": "^9.13.6",
     "node-cron": "^4.2.1",
-    "viem": "^2.58.19"
+    "polymarket-us": "^0.1.1"
   }
 }

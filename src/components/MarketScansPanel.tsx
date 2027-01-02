@@ -1,5 +1,5 @@
 import { Activity, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { formatMoney, formatUsdcBalance } from '../utils/format';
+import { formatMoney, formatUsdBalance } from '../utils/format';
 import type {
   CurrencyCode,
   MarketScan,
@@ -63,11 +63,11 @@ export function MarketScansPanel({
         {mode === 'live' ? (
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-[11px] font-medium text-slate-500">
-              Available live USDC
+              Available live buying power
             </span>
             <span className="font-mono text-sm font-bold tabular-nums text-slate-800">
               {typeof riskGuard?.availableBalanceUsd === 'number'
-                ? formatUsdcBalance(riskGuard.availableBalanceUsd)
+                ? formatUsdBalance(riskGuard.availableBalanceUsd)
                 : 'Balance not checked'}
             </span>
           </div>

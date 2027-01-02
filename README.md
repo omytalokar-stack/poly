@@ -37,7 +37,7 @@ Run `npm test` from `server/` for the analyzer and in-memory buffer tests.
 
 The API discovers active BTC, ETH, SOL, XRP, DOGE, BNB, ZEC, and HYPE Up/Down markets at 5-minute, 15-minute, and 1-hour intervals, then scans those with available Binance or Bybit spot data. Analysis keeps at most the latest 30 candles per symbol and interval (1m, 5m, 15m, and 1h) in memory; raw candles and order books are never written to MongoDB. Both execution modes use the same signal gates and risk checks.
 
-Trading mode defaults to `paper` and is persisted in the backend's `BotConfig`. To opt into live Polymarket CLOB execution, configure `POLYMARKET_PRIVATE_KEY`, `POLYMARKET_FUNDER_ADDRESS`, `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, and `POLYMARKET_API_PASSPHRASE` in the server environment; `POLYMARKET_CHAIN_ID` defaults to `137`. These credentials are not needed in paper mode. The Profile page's Paper/Live toggle confirms before enabling live orders, and the backend verifies credentials and a minimum live USDC balance before persisting the switch. `TRADING_MODE` remains a paper-default startup setting; if live mode is persisted, startup also requires the live credentials.
+Trading mode defaults to `paper` and is persisted in the backend's `BotConfig`. To opt into live Polymarket US execution, configure `POLYMARKET_KEY_ID` and `POLYMARKET_SECRET_KEY` in the server environment. These credentials are not needed in paper mode. The Profile page's Paper/Live toggle confirms before enabling live orders, and the backend verifies credentials and minimum available buying power before persisting the switch. `TRADING_MODE` remains a paper-default startup setting; if live mode is persisted, startup also requires the live credentials.
 
 ### API contract
 
@@ -71,5 +71,5 @@ These are application-level collection caps rather than MongoDB capped collectio
 
 ## Security and deployment notes
 
-Keep `MONGODB_URI` and all Polymarket credentials in server environment variables, never in the Vite-exposed frontend environment. Configure any required trading approvals directly with Polymarket before enabling live mode; the backend does not create approvals. The live adapter is limited to reading collateral/positions/open orders, placing capped buy orders (including an all-in spend cap), and canceling an order; it implements no withdrawal, transfer, arbitrary-spender approval, or send-funds operation. Keep the dashboard in Paper Mode unless live execution is explicitly intended.
+Keep `MONGODB_URI` and all Polymarket credentials in server environment variables, never in the Vite-exposed frontend environment. The live adapter is limited to reading account balances/positions/open orders, placing price-capped buy orders, and canceling a specific order; it implements no withdrawal, transfer, arbitrary-spender approval, or send-funds operation. Keep the dashboard in Paper Mode unless live execution is explicitly intended.
 # poly

@@ -327,7 +327,7 @@ export function createModeSwitchHandler({
       try {
         balanceUsd = await getAvailableBalance();
       } catch (error) {
-        console.error('[api] Unable to check live USDC balance:', error);
+        console.error('[api] Unable to check live USD buying power:', error);
       }
       if (!Number.isFinite(balanceUsd) || balanceUsd < minStakeUsd) {
         return res.status(400).json({

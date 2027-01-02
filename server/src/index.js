@@ -45,7 +45,7 @@ async function initialize() {
   executionRouter.setTradingMode(botConfig.mode);
   if (botConfig.mode === 'live') {
     void executionRouter.refreshLiveBalance().catch((error) => {
-      console.error('[server] Unable to refresh live USDC balance:', error);
+      console.error('[server] Unable to refresh live USD buying power:', error);
     });
   }
   await reconcileOpenPositionCount();

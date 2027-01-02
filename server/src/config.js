@@ -19,12 +19,8 @@ const minStakeUsd = positiveNumber('MIN_STAKE_USD', 1);
 
 export const config = {
   tradingMode: process.env.TRADING_MODE || 'paper',
-  polymarketPrivateKey: process.env.POLYMARKET_PRIVATE_KEY || '',
-  polymarketFunderAddress: process.env.POLYMARKET_FUNDER_ADDRESS || '',
-  polymarketApiKey: process.env.POLYMARKET_API_KEY || '',
-  polymarketApiSecret: process.env.POLYMARKET_API_SECRET || '',
-  polymarketApiPassphrase: process.env.POLYMARKET_API_PASSPHRASE || '',
-  polymarketChainId: positiveInteger('POLYMARKET_CHAIN_ID', 137),
+  polymarketKeyId: process.env.POLYMARKET_KEY_ID || '',
+  polymarketSecretKey: process.env.POLYMARKET_SECRET_KEY || '',
   port: Number(process.env.PORT) || 5000,
   mongoUri: process.env.MONGODB_URI || '',
   corsOrigins: (process.env.CORS_ORIGIN || 'http://localhost:3000')
@@ -50,22 +46,16 @@ export const config = {
 
 export function arePolymarketCredentialsConfigured() {
   return [
-    config.polymarketPrivateKey,
-    config.polymarketFunderAddress,
-    config.polymarketApiKey,
-    config.polymarketApiSecret,
-    config.polymarketApiPassphrase,
+    config.polymarketKeyId,
+    config.polymarketSecretKey,
   ].every((value) => value.trim().length > 0);
 }
 
 export function validateLiveCredentials() {
   if (!arePolymarketCredentialsConfigured()) {
     const required = [
-      ['POLYMARKET_PRIVATE_KEY', config.polymarketPrivateKey],
-      ['POLYMARKET_FUNDER_ADDRESS', config.polymarketFunderAddress],
-      ['POLYMARKET_API_KEY', config.polymarketApiKey],
-      ['POLYMARKET_API_SECRET', config.polymarketApiSecret],
-      ['POLYMARKET_API_PASSPHRASE', config.polymarketApiPassphrase],
+      ['POLYMARKET_KEY_ID', config.polymarketKeyId],
+      ['POLYMARKET_SECRET_KEY', config.polymarketSecretKey],
     ];
     const missing = required.filter(([, value]) => !value.trim()).map(([name]) => name);
     throw new Error(`TRADING_MODE=live requires: ${missing.join(', ')}.`);

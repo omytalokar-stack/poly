@@ -170,18 +170,15 @@ test('live startup rejects missing Polymarket credentials', () => {
         ...process.env,
         TRADING_MODE: 'live',
         MONGODB_URI: 'mongodb://127.0.0.1/money-test',
-        POLYMARKET_PRIVATE_KEY: '',
-        POLYMARKET_FUNDER_ADDRESS: '',
-        POLYMARKET_API_KEY: '',
-        POLYMARKET_API_SECRET: '',
-        POLYMARKET_API_PASSPHRASE: '',
+        POLYMARKET_KEY_ID: '',
+        POLYMARKET_SECRET_KEY: '',
       },
     },
   );
 
   assert.notEqual(child.status, 0);
   assert.match(child.stderr, /TRADING_MODE=live requires:/);
-  assert.match(child.stderr, /POLYMARKET_PRIVATE_KEY/);
+  assert.match(child.stderr, /POLYMARKET_KEY_ID/);
   assert.doesNotMatch(child.stdout + child.stderr, /money API listening/);
 });
 
@@ -200,7 +197,7 @@ test('live mode reads real balance, sizes at 2%, and submits the selected outcom
       },
       async placeOrder(order) {
         calls.push(order);
-        return { orderId: 'clob-order-1' };
+        return { orderId: 'us-order-1', filled: true, stakeUsd: 2, sharesQty: 4 };
       },
       async cancelOrder() {
         assert.fail('No cancellation expected');
@@ -215,13 +212,14 @@ test('live mode reads real balance, sizes at 2%, and submits the selected outcom
   assert.equal(calls[0], 'balance');
   assert.equal(calls[1], 'positions');
   assert.deepEqual(calls[2], {
-    tokenId: 'up-token',
+    marketSlug: 'btc-updown-5m-test',
     side: 'UP',
     stakeUsd: 2,
     price: 0.5,
   });
   assert.equal(calls[3].mode, 'live');
-  assert.equal(calls[3].clobOrderId, 'clob-order-1');
+  assert.equal(calls[3].marketSlug, 'btc-updown-5m-test');
+  assert.equal(calls[3].clobOrderId, 'us-order-1');
   assert.equal(calls[3].stakeUsd, 2);
 });
 
@@ -276,7 +274,7 @@ test('live mode reports exact low wallet balance and skips position reads and or
     opened: false,
     reason: 'INSUFFICIENT_BALANCE',
     balanceUsd: 0.42,
-    message: 'Available live USDC balance is $0.42, below the $1.00 minimum',
+    message: 'Available live USD buying power is $0.42, below the $1.00 minimum',
   });
   assert.equal(router.getLastLiveBalanceUsd(), 0.42);
   assert.equal(positionCalls, 0);

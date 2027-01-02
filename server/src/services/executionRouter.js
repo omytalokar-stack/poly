@@ -17,7 +17,13 @@ function liveOrderModeFilter() {
   return { mode: 'live' };
 }
 
-async function getLiveRiskContext(balanceUsd, context, externalPositions, now = new Date()) {
+async function getLiveRiskContext(
+  balanceUsd,
+  context,
+  externalPositions,
+  externalOrders = [],
+  now = new Date(),
+) {
   const botConfig = await getBotConfig();
   const today = getIstDateKey(now);
   const [dailyResult, openOrders, recentCoinLoss] = await Promise.all([
@@ -32,7 +38,7 @@ async function getLiveRiskContext(balanceUsd, context, externalPositions, now = 
       { $group: { _id: null, netPnlUsd: { $sum: '$netPnlUsd' } } },
     ]),
     Order.find({ ...liveOrderModeFilter(), status: 'open' })
-      .select('tokenId')
+      .select('marketSlug')
       .lean(),
     Order.findOne({
       ...liveOrderModeFilter(),
@@ -45,10 +51,11 @@ async function getLiveRiskContext(balanceUsd, context, externalPositions, now = 
       .lean(),
   ]);
   const dailyNetRealizedUsd = roundMoney(dailyResult[0]?.netPnlUsd || 0);
-  const openPositionTokens = new Set(
+  const openPositionMarkets = new Set(
     [
-      ...openOrders.map((order) => order.tokenId),
-      ...externalPositions.map((position) => position.assetId),
+      ...openOrders.map((order) => order.marketSlug),
+      ...externalPositions.map((position) => position.marketSlug),
+      ...externalOrders.map((order) => order.marketSlug),
     ].filter(Boolean).map(String),
   );
 
@@ -90,7 +97,7 @@ async function getLiveRiskContext(balanceUsd, context, externalPositions, now = 
         dailyProfitLocked,
         streakCooldownUntil: botConfig.liveCircuitBreakerUntil,
         entryOdds: Number(context.activeCents) / 100,
-        openPositions: openPositionTokens.size,
+        openPositions: openPositionMarkets.size,
         maxOpenPositions: config.maxOpenPositions,
         coinCooldownActive: Boolean(recentCoinLoss),
         now,
@@ -101,11 +108,11 @@ async function getLiveRiskContext(balanceUsd, context, externalPositions, now = 
     dailyNetRealizedUsd,
     dailyStartBalanceUsd,
     dailyMaxLossUsd,
-    openPositions: openPositionTokens.size,
+    openPositions: openPositionMarkets.size,
   };
 }
 
-function liveOrderData(context, stakeUsd, tokenId, clobOrderId, placed) {
+function liveOrderData(context, stakeUsd, marketSlug, orderId, placed) {
   const price = Number(context.activeCents) / 100;
   const market = context.market;
   const actualStakeUsd = placed.stakeUsd > 0 ? placed.stakeUsd : stakeUsd;
@@ -123,8 +130,8 @@ function liveOrderData(context, stakeUsd, tokenId, clobOrderId, placed) {
     priceToBeat: context.priceToBeat,
     side: context.side,
     mode: 'live',
-    tokenId,
-    clobOrderId,
+    tokenId: '',
+    clobOrderId: orderId,
     entryCents,
     currentCents: entryCents,
     stakeUsd: actualStakeUsd,
@@ -162,7 +169,7 @@ export function createExecutionRouter({
       const executor = await getLiveExecutor();
       const balanceUsd = await executor.getAvailableBalanceUsd();
       if (!Number.isFinite(balanceUsd) || balanceUsd < 0) {
-        throw new Error('Live executor returned an invalid USDC balance.');
+        throw new Error('Live executor returned invalid USD buying power.');
       }
       lastLiveBalanceUsd = balanceUsd;
       return balanceUsd;
@@ -178,22 +185,31 @@ export function createExecutionRouter({
       mode: 'live',
       status: 'open',
       endsAt: { $lte: now },
-    }).select('_id tokenId');
+    }).select('_id marketSlug side sharesQty stakeUsd');
     if (!dueOrders.length) return;
 
-    const settledByToken = new Map(
-      (await executor.getResolvedPositions()).map((position) => [
-        String(position.assetId || position.tokenId || ''),
-        position,
-      ]),
+    const settledByMarket = new Map(
+      (await executor.getResolvedPositions(
+        dueOrders.map((order) => order.marketSlug),
+      )).map((position) => [String(position.marketSlug || ''), position]),
     );
     for (const order of dueOrders) {
-      const position = settledByToken.get(order.tokenId);
-      const netPnlUsd = Number(position?.totalPnl);
-      if (!position || !Number.isFinite(netPnlUsd) || position.redeemable !== true) continue;
+      const position = settledByMarket.get(order.marketSlug);
+      const settlementPrice = Number(position?.settlementPrice);
+      if (
+        !position ||
+        (settlementPrice !== 0 && settlementPrice !== 1)
+      ) {
+        continue;
+      }
 
       const closedAt = new Date();
-      const won = netPnlUsd >= 0;
+      const won =
+        (order.side === 'UP' && settlementPrice === 1) ||
+        (order.side === 'DOWN' && settlementPrice === 0);
+      const netPnlUsd = won
+        ? Number(order.sharesQty) - Number(order.stakeUsd)
+        : -Number(order.stakeUsd);
       const updated = await Order.updateOne(
         { _id: order._id, mode: 'live', status: 'open' },
         {
@@ -278,12 +294,20 @@ export function createExecutionRouter({
           opened: false,
           reason: 'INSUFFICIENT_BALANCE',
           balanceUsd,
-          message: `Available live USDC balance is $${balanceUsd.toFixed(2)}, below the $${config.minStakeUsd.toFixed(2)} minimum`,
+          message: `Available live USD buying power is $${balanceUsd.toFixed(2)}, below the $${config.minStakeUsd.toFixed(2)} minimum`,
         };
       }
       const externalPositions = await executor.getOpenPositions();
+      const externalOrders = executor.getOpenOrders
+        ? await executor.getOpenOrders()
+        : [];
 
-      const risk = await readLiveRiskContext(balanceUsd, context, externalPositions);
+      const risk = await readLiveRiskContext(
+        balanceUsd,
+        context,
+        externalPositions,
+        externalOrders,
+      );
       if (risk.riskBlock) {
         return {
           opened: false,
@@ -297,18 +321,16 @@ export function createExecutionRouter({
           opened: false,
           reason: 'INSUFFICIENT_BALANCE',
           balanceUsd,
-          message: `Available live USDC balance is below the $${config.minStakeUsd.toFixed(2)} minimum`,
+          message: `Available live USD buying power is below the $${config.minStakeUsd.toFixed(2)} minimum`,
         };
       }
 
-      const tokenId = context.market[
-        context.side === 'UP' ? 'upTokenId' : 'downTokenId'
-      ];
-      if (!tokenId) {
+      const marketSlug = context.market.slug;
+      if (!marketSlug) {
         return {
           opened: false,
-          reason: 'MISSING_TOKEN_ID',
-          message: 'The selected Polymarket outcome has no token ID',
+          reason: 'MISSING_MARKET_SLUG',
+          message: 'The selected market has no Polymarket US market slug',
         };
       }
       const price = Number(context.activeCents) / 100;
@@ -319,7 +341,12 @@ export function createExecutionRouter({
           message: `Entry odds exceed the ${(config.maxEntryOdds * 100).toFixed(0)}¢ risk-to-reward limit`,
         };
       }
-      if (externalPositions.some((position) => position.assetId === String(tokenId))) {
+      if (
+        externalPositions.some(
+          (position) => position.marketSlug === String(marketSlug),
+        ) ||
+        externalOrders.some((order) => order.marketSlug === String(marketSlug))
+      ) {
         return {
           opened: false,
           reason: 'POSITION_ALREADY_OPEN',
@@ -328,29 +355,32 @@ export function createExecutionRouter({
       }
 
       const placed = await executor.placeOrder({
-        tokenId,
+        marketSlug,
         side: context.side,
         stakeUsd,
         price,
       });
-      if (placed.filled === false) {
+      if (placed?.filled !== true) {
         return {
           opened: false,
           reason: 'ORDER_NOT_FILLED',
           message: 'The marketable order did not match; no live position was opened',
         };
       }
+      if (!placed.orderId) {
+        throw new Error('Polymarket US returned a filled order without an order ID.');
+      }
       try {
         await persistLiveOrder(
-          liveOrderData(context, stakeUsd, tokenId, placed.orderId, placed),
+          liveOrderData(context, stakeUsd, marketSlug, placed.orderId, placed),
         );
       } catch (error) {
         try {
-          await executor.cancelOrder(placed.orderId);
+          await executor.cancelOrder(placed.orderId, marketSlug);
         } catch (cancelError) {
           throw new AggregateError(
             [error, cancelError],
-            'The CLOB order was accepted, persistence failed, and cancellation could not be confirmed.',
+            'The Polymarket US order was accepted, persistence failed, and cancellation could not be confirmed.',
           );
         }
         if (error?.code === 11000) {
