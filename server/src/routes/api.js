@@ -31,9 +31,14 @@ const HISTORY_RANGES = {
   month: 30 * DAY_MS,
   year: 365 * DAY_MS,
 };
+const activeOrderModeFilter = config.tradingMode === 'live'
+  ? { mode: 'live' }
+  : { mode: { $ne: 'live' } };
 
 function settingsPayload(botConfig) {
   return {
+    mode: config.tradingMode,
+    tradingMode: config.tradingMode,
     currency: botConfig.currency,
     consensusRule: botConfig.minConsensusVotes,
     volumeMultiplier: botConfig.volumeMultiplier,
@@ -65,6 +70,8 @@ function orderPayload(order) {
     endsAt: order.endsAt.getTime(),
     secondsLeft: Math.max(0, Math.round((order.endsAt.getTime() - Date.now()) / 1000)),
     basis: order.basis,
+    mode: order.mode || 'paper',
+    tradingMode: order.mode || 'paper',
   };
 }
 
@@ -82,6 +89,8 @@ function closedOrderPayload(order) {
     dateLabel: formatIstDate(order.closedAt),
     basis: order.basis,
     outcome: order.outcome,
+    mode: order.mode || 'paper',
+    tradingMode: order.mode || 'paper',
   };
 }
 
@@ -160,10 +169,14 @@ async function buildOrdersSummary() {
   const now = new Date();
   const since = new Date(now.getTime() - DAY_MS);
   const [closed, open, botConfig, snapshot] = await Promise.all([
-    Order.find({ status: 'closed', closedAt: { $gte: since } })
+    Order.find({
+      ...activeOrderModeFilter,
+      status: 'closed',
+      closedAt: { $gte: since },
+    })
       .select('outcome netPnlUsd')
       .lean(),
-    Order.find({ status: 'open' })
+    Order.find({ ...activeOrderModeFilter, status: 'open' })
       .select('side entryCents currentCents stakeUsd')
       .lean(),
     getBotConfig(),
@@ -186,6 +199,8 @@ async function buildOrdersSummary() {
 
   return {
     updatedAt: Date.now(),
+    mode: config.tradingMode,
+    tradingMode: config.tradingMode,
     todayWins: todayWins.length,
     todayLosses: todayLosses.length,
     liveAvailableProfitUsd: Number(liveAvailableProfitUsd.toFixed(2)),
@@ -285,7 +300,9 @@ apiRouter.get('/health/live', (req, res) => {
 });
 
 apiRouter.get('/trades/open', asyncRoute(async (_req, res) => {
-  const orders = await Order.find({ status: 'open' }).sort({ openedAt: 1 }).lean();
+  const orders = await Order.find({ ...activeOrderModeFilter, status: 'open' })
+    .sort({ openedAt: 1 })
+    .lean();
   res.json(orders.map(orderPayload));
 }));
 
@@ -307,6 +324,7 @@ apiRouter.get('/orders/history', asyncRoute(async (req, res) => {
   }
   const cutoff = new Date(Date.now() - HISTORY_RANGES[range]);
   const trades = await Order.find({
+    ...activeOrderModeFilter,
     status: 'closed',
     outcome: side,
     closedAt: { $gte: cutoff },
@@ -318,6 +336,8 @@ apiRouter.get('/orders/history', asyncRoute(async (req, res) => {
   return res.json({
     side,
     range,
+    mode: config.tradingMode,
+    tradingMode: config.tradingMode,
     totalUsd: Number(totalUsd.toFixed(2)),
     tradeCount: trades.length,
     trades: trades.map(closedOrderPayload),
@@ -325,16 +345,17 @@ apiRouter.get('/orders/history', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.get('/orders/history.csv', asyncRoute(async (_req, res) => {
-  const trades = await Order.find({ status: 'closed' })
+  const trades = await Order.find({ ...activeOrderModeFilter, status: 'closed' })
     .sort({ closedAt: -1 })
     .limit(config.maxOrders)
     .lean();
   const csvEscape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
   const rows = [
-    ['Date', 'Time (IST)', 'Market', 'Side', 'Outcome', 'Entry (cents)', 'Payout (cents)', 'Stake (USD)', 'Net PnL (USD)', 'Basis'],
+    ['Date', 'Time (IST)', 'Trading Mode', 'Market', 'Side', 'Outcome', 'Entry (cents)', 'Payout (cents)', 'Stake (USD)', 'Net PnL (USD)', 'Basis'],
     ...trades.map((trade) => [
       formatIstDate(trade.closedAt),
       formatIstTime(trade.closedAt),
+      trade.mode || 'paper',
       trade.market,
       trade.side,
       String(trade.outcome).toUpperCase(),
@@ -358,11 +379,15 @@ apiRouter.get('/profile/state', asyncRoute(async (_req, res) => {
     buildConnections(),
     getLatestSnapshot(),
   ]);
-  const inCooldown = botConfig.circuitBreakerUntil && botConfig.circuitBreakerUntil > new Date();
+  const cooldownUntil = config.tradingMode === 'live'
+    ? botConfig.liveCircuitBreakerUntil
+    : botConfig.circuitBreakerUntil;
+  const inCooldown = cooldownUntil && cooldownUntil > new Date();
   const skipLogsCount = await SkipLog.countDocuments();
   res.json({
     botRunning: botConfig.running,
-    mode: 'paper',
+    mode: config.tradingMode,
+    tradingMode: config.tradingMode,
     connections,
     brain: {
       lastAnalysisTickAt: getLastAnalysisTickAt() || Date.now(),
@@ -392,32 +417,50 @@ apiRouter.post('/bot/toggle', asyncRoute(async (req, res) => {
     return res.status(400).json({ error: 'running must be a boolean.' });
   }
   const botConfig = await getBotConfig();
-  const inCooldown = botConfig.circuitBreakerUntil && botConfig.circuitBreakerUntil > new Date();
+  const cooldownUntil = config.tradingMode === 'live'
+    ? botConfig.liveCircuitBreakerUntil
+    : botConfig.circuitBreakerUntil;
+  const inCooldown = cooldownUntil && cooldownUntil > new Date();
   if (req.body.running && inCooldown) {
     return res.status(409).json({ error: 'The circuit breaker is cooling down. Try again after the cooldown ends.' });
   }
   botConfig.running = req.body.running;
   if (req.body.running) {
-    botConfig.consecutiveLosses = 0;
-    botConfig.circuitBreakerUntil = null;
+    if (config.tradingMode === 'live') {
+      botConfig.liveConsecutiveLosses = 0;
+      botConfig.liveCircuitBreakerUntil = null;
+    } else {
+      botConfig.consecutiveLosses = 0;
+      botConfig.circuitBreakerUntil = null;
+    }
   }
   await botConfig.save();
-  return res.json({ botRunning: botConfig.running });
+  return res.json({
+    botRunning: botConfig.running,
+    mode: config.tradingMode,
+    tradingMode: config.tradingMode,
+  });
 }));
 
 apiRouter.post('/bot/mode', asyncRoute(async (req, res) => {
-  if (req.body?.mode !== 'paper') {
-    return res.status(400).json({ error: 'Live order execution is not implemented. Only paper mode is available.' });
+  if (!['paper', 'live'].includes(req.body?.mode)) {
+    return res.status(400).json({ error: 'mode must be paper or live.' });
   }
-  const botConfig = await getBotConfig();
-  botConfig.mode = 'paper';
-  await botConfig.save();
-  return res.json({ mode: 'paper' });
+  if (req.body.mode !== config.tradingMode) {
+    return res.status(409).json({
+      error: `Trading mode is fixed at startup. Set TRADING_MODE=${req.body.mode} and restart the backend.`,
+      mode: config.tradingMode,
+      tradingMode: config.tradingMode,
+    });
+  }
+  return res.json({ mode: config.tradingMode, tradingMode: config.tradingMode });
 }));
 
 apiRouter.post('/snapshots/run', asyncRoute(async (_req, res) => {
   const snapshot = await takeDailySnapshot();
   return res.json({
+    mode: config.tradingMode,
+    tradingMode: config.tradingMode,
     snapshotBalanceUsd: snapshot.availableFundUsd,
     lastSnapshotAt: `Updated ${formatIstTime(snapshot.capturedAt)} IST`,
   });

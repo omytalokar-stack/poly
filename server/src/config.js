@@ -18,6 +18,13 @@ function fraction(name, fallback) {
 const minStakeUsd = positiveNumber('MIN_STAKE_USD', 1);
 
 export const config = {
+  tradingMode: process.env.TRADING_MODE || 'paper',
+  polymarketPrivateKey: process.env.POLYMARKET_PRIVATE_KEY || '',
+  polymarketFunderAddress: process.env.POLYMARKET_FUNDER_ADDRESS || '',
+  polymarketApiKey: process.env.POLYMARKET_API_KEY || '',
+  polymarketApiSecret: process.env.POLYMARKET_API_SECRET || '',
+  polymarketApiPassphrase: process.env.POLYMARKET_API_PASSPHRASE || '',
+  polymarketChainId: positiveInteger('POLYMARKET_CHAIN_ID', 137),
   port: Number(process.env.PORT) || 5000,
   mongoUri: process.env.MONGODB_URI || '',
   corsOrigins: (process.env.CORS_ORIGIN || 'http://localhost:3000')
@@ -42,6 +49,22 @@ export const config = {
 };
 
 export function validateConfig() {
+  if (!['paper', 'live'].includes(config.tradingMode)) {
+    throw new Error('TRADING_MODE must be either "paper" or "live".');
+  }
+  if (config.tradingMode === 'live') {
+    const required = [
+      ['POLYMARKET_PRIVATE_KEY', config.polymarketPrivateKey],
+      ['POLYMARKET_FUNDER_ADDRESS', config.polymarketFunderAddress],
+      ['POLYMARKET_API_KEY', config.polymarketApiKey],
+      ['POLYMARKET_API_SECRET', config.polymarketApiSecret],
+      ['POLYMARKET_API_PASSPHRASE', config.polymarketApiPassphrase],
+    ];
+    const missing = required.filter(([, value]) => !value.trim()).map(([name]) => name);
+    if (missing.length) {
+      throw new Error(`TRADING_MODE=live requires: ${missing.join(', ')}.`);
+    }
+  }
   if (!config.mongoUri) {
     throw new Error('MONGODB_URI is required. Copy server/.env.example to server/.env and configure MongoDB Atlas.');
   }

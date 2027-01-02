@@ -15,6 +15,8 @@ import {
 mongoose.set('bufferCommands', false);
 mongoose.set('strictQuery', true);
 
+validateConfig();
+
 const server = app.listen(config.port, () => {
   console.log(`[server] money API listening on port ${config.port}`);
 });
@@ -23,7 +25,6 @@ let snapshotJob;
 let shuttingDown = false;
 
 async function initialize() {
-  validateConfig();
   await mongoose.connect(config.mongoUri, {
     serverSelectionTimeoutMS: 10000,
     maxPoolSize: 5,
@@ -53,7 +54,7 @@ async function initialize() {
     },
     { timezone: 'Asia/Kolkata', noOverlap: true },
   );
-  console.log('[server] MongoDB connected; paper analysis loop started');
+  console.log(`[server] MongoDB connected; ${config.tradingMode} analysis loop started`);
 }
 
 async function shutdown(signal) {

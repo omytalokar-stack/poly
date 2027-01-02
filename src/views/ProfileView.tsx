@@ -27,7 +27,6 @@ import type {
   HealthStatus,
   PollingIntervalSec,
   ProfileState,
-  TradingMode,
 } from '../types/trading';
 
 interface ProfileViewProps {
@@ -35,7 +34,6 @@ interface ProfileViewProps {
   currency: CurrencyCode;
   loading: boolean;
   onToggleBot: (running: boolean) => Promise<void>;
-  onToggleMode: (mode: TradingMode) => Promise<void>;
   onUpdateSettings: (partial: Partial<BotSettings>) => Promise<void>;
   onRunSnapshot: () => Promise<void>;
   onTestConnections: () => Promise<void>;
@@ -62,7 +60,6 @@ export function ProfileView({
   currency,
   loading,
   onToggleBot,
-  onToggleMode,
   onUpdateSettings,
   onRunSnapshot,
   onTestConnections,
@@ -180,30 +177,19 @@ export function ProfileView({
               </span>
             </div>
 
-            {/* Interactive Paper Mode / Live Mode Pill */}
-            <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-slate-100 p-0.5">
-              <button
-                type="button"
-                onClick={() => onToggleMode('paper')}
-                className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold transition-all ${
-                  !isLive
-                    ? 'bg-amber-500 text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Paper Mode
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleMode('live')}
-                className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold transition-all ${
+            <div className="mt-2">
+              <span
+                className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-bold ${
                   isLive
-                    ? 'bg-emerald-500 text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
+                    ? 'bg-emerald-500 text-white'
+                    : 'bg-amber-500 text-white'
                 }`}
               >
-                Live Mode
-              </button>
+                {isLive ? 'Live Mode' : 'Paper Mode'}
+              </span>
+              <p className="mt-1 text-[10px] font-medium text-slate-500">
+                Mode is set by the backend environment
+              </p>
             </div>
           </div>
         </div>

@@ -47,6 +47,9 @@ test('Mongo models cover the required paper trading and daily snapshot data', ()
     'endsAt',
     'coin',
     'timeframe',
+    'mode',
+    'tokenId',
+    'clobOrderId',
   ]) {
     assert.ok(Order.schema.path(field), `Order.${field} exists`);
   }

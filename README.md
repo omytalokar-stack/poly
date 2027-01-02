@@ -1,6 +1,6 @@
 # money
 
-Mobile-first React/Vite dashboard and Node.js API for multi-coin, multi-timeframe Polymarket crypto Up/Down markets. The backend is paper-trading only; it does not sign, submit, or manage live orders.
+Mobile-first React/Vite dashboard and Node.js API for multi-coin, multi-timeframe Polymarket crypto Up/Down markets. The backend defaults to paper trading; live CLOB order execution is opt-in through server configuration.
 
 ## Frontend
 
@@ -23,7 +23,7 @@ The frontend is installable as a PWA when deployed over HTTPS. On mobile, use th
 
 ## Backend
 
-Requires Node.js 20.19 or newer and a MongoDB Atlas connection string. Copy `server/.env.example` to `server/.env`, set `MONGODB_URI`, then run:
+Requires Node.js 24 or newer and a MongoDB Atlas connection string. Copy `server/.env.example` to `server/.env`, set `MONGODB_URI`, then run:
 
 ```sh
 cd server
@@ -35,22 +35,24 @@ Use `npm start` for production. Configure `CORS_ORIGIN` as a comma-separated all
 
 Run `npm test` from `server/` for the analyzer and in-memory buffer tests.
 
-The API discovers active BTC, ETH, SOL, XRP, DOGE, BNB, ZEC, and HYPE Up/Down markets at 5-minute, 15-minute, and 1-hour intervals, then scans those with available Binance or Bybit spot data. Analysis keeps at most the latest 30 candles per symbol and interval (1m, 5m, 15m, and 1h) in memory; raw candles and order books are never written to MongoDB. Entries remain paper-only and are guarded by a configurable daily net realized-loss limit, concurrent-position cap, and per-coin cooldown after losses.
+The API discovers active BTC, ETH, SOL, XRP, DOGE, BNB, ZEC, and HYPE Up/Down markets at 5-minute, 15-minute, and 1-hour intervals, then scans those with available Binance or Bybit spot data. Analysis keeps at most the latest 30 candles per symbol and interval (1m, 5m, 15m, and 1h) in memory; raw candles and order books are never written to MongoDB. Both execution modes use the same signal gates and risk checks.
+
+Trading mode is selected at backend startup with `TRADING_MODE`; it defaults to `paper`. To opt into live Polymarket CLOB execution, set `TRADING_MODE=live` and provide `POLYMARKET_PRIVATE_KEY`, `POLYMARKET_FUNDER_ADDRESS`, `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, and `POLYMARKET_API_PASSPHRASE` in the server environment. `POLYMARKET_CHAIN_ID` defaults to `137`. These credentials are not needed in paper mode. The dashboard/API report the active mode, and changing modes requires updating the server environment and restarting the backend.
 
 ### API contract
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET / HEAD | `/api/health/live` | Lightweight process liveness response |
-| GET | `/api/trades/open` | Open paper trades |
+| GET | `/api/trades/open` | Open trades for the active mode |
 | GET | `/api/signals/live` | Latest indicators, confirmation gates, and odds |
 | GET | `/api/orders/summary` | Today's scoreboard, PnL, and fund snapshot |
 | GET | `/api/orders/history?side=profit&range=today` | Closed trades (`side`: profit/loss; `range`: today/week/month/year) |
 | GET | `/api/profile/state` | Strategy settings, service health, and bot metrics |
 | PATCH | `/api/settings` | Update validated display/strategy settings |
-| POST | `/api/bot/toggle` | Pause/resume the paper engine |
-| POST | `/api/bot/mode` | Paper mode only; live mode is rejected |
-| POST | `/api/snapshots/run` | Save today's available paper fund |
+| POST | `/api/bot/toggle` | Pause/resume the active execution mode |
+| POST | `/api/bot/mode` | Confirm the configured startup mode |
+| POST | `/api/snapshots/run` | Save today's available fund |
 | POST | `/api/health/test-all` | Re-ping configured public services and MongoDB |
 | DELETE | `/api/logs/skips` | Clear skip records |
 | GET | `/api/orders/history.csv` | Download closed-trade CSV |
@@ -62,12 +64,12 @@ JSON errors use `{ "error": "..." }`. The frontend displays that message for fai
 - `Order` records are pruned to the newest 5,000 trades; open orders are retained.
 - `DailySnapshot` upserts one record per IST date and retains at most 400 dates.
 - `SkipLog` has a 7-day TTL index and an additional 10,000-document retention limit.
-- `BotConfig` is a singleton with the paper balance and strategy settings.
+- `BotConfig` is a singleton with paper balance, strategy settings, and mode-specific live risk state.
 - A `node-cron` job stores the daily fund at 10:00 PM `Asia/Kolkata`.
 
-These are application-level collection caps rather than MongoDB capped collections: open orders must be updated in place as their prices change, and TTL cleanup must delete skip records. The engine pauses after three consecutive paper losses for a one-hour cooldown. A paper balance and stake default to USD 100 and USD 5, configurable through `STARTING_BALANCE_USD` and `PAPER_STAKE_USD`. Risk defaults are a USD 15 IST-day net realized-loss cap, three concurrent open positions, and a 15-minute cooldown for a coin after a loss; configure them with `DAILY_MAX_LOSS_USD`, `MAX_OPEN_POSITIONS`, and `COIN_COOLDOWN_MS`.
+These are application-level collection caps rather than MongoDB capped collections: open orders must be updated in place as their prices change, and TTL cleanup must delete skip records. Both modes use a 2-loss, 45-minute streak cooldown, 2% balance-based sizing clamped to $1–$10, a 5% daily loss cap, a 6% daily profit lock, a three-position limit, and a 15-minute per-coin loss cooldown. Paper balance defaults to USD 100 and is configurable through `STARTING_BALANCE_USD`; risk defaults can be adjusted with `RISK_PCT_PER_TRADE`, `MIN_STAKE_USD`, `MAX_STAKE_USD`, `MAX_ENTRY_ODDS`, `DAILY_LOSS_LIMIT_PCT`, `DAILY_PROFIT_LOCK_PCT`, `STREAK_COOLDOWN_MS`, `MAX_OPEN_POSITIONS`, and `COIN_COOLDOWN_MS`.
 
 ## Security and deployment notes
 
-Keep `MONGODB_URI` in server environment variables, never in the Vite-exposed frontend environment. The backend currently provides public-data analysis and paper trading only. Live Polymarket order execution, wallet secrets, and signing are deliberately not implemented.
+Keep `MONGODB_URI` and all Polymarket credentials in server environment variables, never in the Vite-exposed frontend environment. Configure any required trading approvals directly with Polymarket before enabling live mode; the backend does not create approvals. The live adapter is limited to reading collateral/positions/open orders, placing capped buy orders (including an all-in spend cap), and canceling an order; it implements no withdrawal, transfer, arbitrary-spender approval, or send-funds operation. Keep `TRADING_MODE=paper` unless live execution is explicitly intended.
 # poly

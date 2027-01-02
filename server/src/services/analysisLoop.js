@@ -11,12 +11,12 @@ import {
 import {
   getLatestSkip,
   getRiskGuardState,
-  openPaperTrade,
   recordSkip,
   resetDailyCounters,
   settleDueTrades,
   updateOpenTradePricesBatch,
 } from './paperEngine.js';
+import { executionRouter } from './executionRouter.js';
 
 let latestPayload = null;
 let interval = null;
@@ -88,6 +88,8 @@ export async function getLatestAnalysis() {
   }
   return {
     ...latestPayload,
+    mode: config.tradingMode,
+    tradingMode: config.tradingMode,
     lastSkip: skipSummary(latestSkip),
     riskGuard,
   };
@@ -102,6 +104,7 @@ export async function runAnalysisTick() {
   });
   try {
     const botConfig = await resetDailyCounters();
+    await executionRouter.reconcile();
     let markets;
     try {
       markets = await fetchActiveMarkets();
@@ -112,6 +115,8 @@ export async function runAnalysisTick() {
         ...createUnavailableSignals(Date.now(), botConfig.minConsensusVotes),
         scans: [],
         riskGuard: await getRiskGuardState(),
+        mode: config.tradingMode,
+        tradingMode: config.tradingMode,
       };
       return;
     }
@@ -126,6 +131,8 @@ export async function runAnalysisTick() {
         ...createUnavailableSignals(Date.now(), botConfig.minConsensusVotes),
         scans: [],
         riskGuard: await getRiskGuardState(),
+        mode: config.tradingMode,
+        tradingMode: config.tradingMode,
       };
       return;
     }
@@ -230,7 +237,7 @@ export async function runAnalysisTick() {
         if (result.skip || !result.context) continue;
         const existing = await Order.exists({ marketSlug: market.slug });
         if (existing) continue;
-        const opened = await openPaperTrade(result.context);
+        const opened = await executionRouter.execute(result.context);
         if (!opened.opened && opened.reason) {
           await recordMarketSkipOnce(market, opened.reason, opened.message);
           result.skip = { code: opened.reason, message: opened.message };
@@ -251,6 +258,8 @@ export async function runAnalysisTick() {
       updatedAt: Date.now(),
       scans,
       riskGuard: await getRiskGuardState(),
+      mode: config.tradingMode,
+      tradingMode: config.tradingMode,
     };
   } catch (error) {
     console.error('[analysis] Tick failed:', error);

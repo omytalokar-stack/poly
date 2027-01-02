@@ -70,7 +70,7 @@ export function evaluateRiskGuards({
   ) {
     return {
       code: 'DAILY_PROFIT_LOCKED',
-      message: 'Daily profit lock reached; new paper entries are paused for the rest of the IST day',
+      message: 'Daily profit lock reached; new entries are paused for the rest of the IST day',
     };
   }
   if (dailyNetRealizedUsd <= -dailyMaxLossUsd) {
@@ -82,7 +82,7 @@ export function evaluateRiskGuards({
   if (streakCooldownUntil && new Date(streakCooldownUntil) > now) {
     return {
       code: 'STREAK_COOLDOWN',
-      message: `New paper entries are paused until ${new Date(streakCooldownUntil).toISOString()}`,
+      message: `New entries are paused until ${new Date(streakCooldownUntil).toISOString()}`,
     };
   }
   if (Number.isFinite(entryOdds) && entryOdds > maxEntryOdds) {
@@ -94,7 +94,7 @@ export function evaluateRiskGuards({
   if (openPositions >= maxOpenPositions) {
     return {
       code: 'MAX_OPEN_POSITIONS',
-      message: `Maximum of ${maxOpenPositions} concurrent paper positions reached`,
+      message: `Maximum of ${maxOpenPositions} concurrent positions reached`,
     };
   }
   if (coinCooldownActive) {
@@ -108,7 +108,7 @@ export function evaluateRiskGuards({
 
 async function getDailyNetRealizedUsd(now = new Date()) {
   const [result] = await Order.aggregate([
-    { $match: { status: 'closed', closedAt: { $gte: getIstDayStart(now) } } },
+    { $match: { status: 'closed', mode: { $ne: 'live' }, closedAt: { $gte: getIstDayStart(now) } } },
     { $group: { _id: null, netPnlUsd: { $sum: '$netPnlUsd' } } },
   ]);
   return roundMoney(result?.netPnlUsd || 0);
@@ -168,7 +168,7 @@ async function getDailyRiskState(now = new Date()) {
 export async function getRiskGuardState(now = new Date()) {
   const [dailyRisk, openPositions] = await Promise.all([
     getDailyRiskState(now),
-    Order.countDocuments({ status: 'open' }),
+    Order.countDocuments({ status: 'open', mode: { $ne: 'live' } }),
   ]);
   const dailyMaxLossUsd = roundMoney(
     dailyRisk.dailyStartBalanceUsd * config.dailyLossLimitPct,
@@ -201,7 +201,10 @@ export async function getRiskGuardState(now = new Date()) {
 }
 
 export async function reconcileOpenPositionCount() {
-  const openPositionCount = await Order.countDocuments({ status: 'open' });
+  const openPositionCount = await Order.countDocuments({
+    status: 'open',
+    mode: { $ne: 'live' },
+  });
   await BotConfig.updateOne(
     { _id: 'singleton' },
     { $set: { openPositionCount } },
@@ -332,7 +335,7 @@ export async function openPaperTrade(context) {
     : { coin };
   const [dailyRisk, openPositions, recentCoinLoss] = await Promise.all([
     getDailyRiskState(now),
-    Order.countDocuments({ status: 'open' }),
+    Order.countDocuments({ status: 'open', mode: { $ne: 'live' } }),
     Order.findOne({
       ...recentLossCoinFilter,
       status: 'closed',
@@ -407,7 +410,7 @@ export async function openPaperTrade(context) {
     const [currentConfig, currentRisk, currentOpenPositions] = await Promise.all([
       getBotConfig(),
       getDailyRiskState(now),
-      Order.countDocuments({ status: 'open' }),
+      Order.countDocuments({ status: 'open', mode: { $ne: 'live' } }),
     ]);
     const currentMaxLossUsd = roundMoney(
       currentRisk.dailyStartBalanceUsd * config.dailyLossLimitPct,
@@ -485,6 +488,7 @@ export async function settleDueTrades(finalPrices) {
       : Number(finalPrices?.[coin] ?? finalPrices?.BTC);
   const dueOrders = await Order.find({
     status: 'open',
+    mode: { $ne: 'live' },
     endsAt: { $lte: new Date() },
   }).limit(50);
   const settled = [];
@@ -498,7 +502,7 @@ export async function settleDueTrades(finalPrices) {
     const pnlUsd = Number((payoutUsd - order.stakeUsd).toFixed(2));
     const closedAt = new Date();
     const update = await Order.updateOne(
-      { _id: order._id, status: 'open' },
+      { _id: order._id, status: 'open', mode: { $ne: 'live' } },
       {
         $set: {
           status: 'closed',

@@ -12,7 +12,6 @@ import {
   runSnapshotNow,
   testAllConnections,
   toggleBotMaster,
-  toggleTradingMode,
   updateSettings,
 } from './services/api';
 import { HomeView } from './views/HomeView';
@@ -150,20 +149,6 @@ export default function App() {
       showToast(running ? 'Bot resumed' : 'Bot paused', running ? 'success' : 'info');
     } catch (error) {
       showToast(`Could not update bot: ${errorMessage(error)}`, 'error');
-    }
-  };
-
-  const handleToggleMode = async (nextMode: TradingMode) => {
-    if (nextMode === mode) return;
-    try {
-      const res = await toggleTradingMode(nextMode);
-      setProfile((prev) => (prev ? { ...prev, mode: res.mode } : prev));
-      showToast(
-        res.mode === 'live' ? 'Switched to Live Mode' : 'Switched to Paper Mode',
-        res.mode === 'live' ? 'success' : 'info',
-      );
-    } catch (error) {
-      showToast(`Could not change trading mode: ${errorMessage(error)}`, 'error');
     }
   };
 
@@ -314,7 +299,6 @@ export default function App() {
                 currency={currency}
                 loading={initialLoading}
                 onToggleBot={handleToggleBot}
-                onToggleMode={handleToggleMode}
                 onUpdateSettings={handleUpdateSettings}
                 onRunSnapshot={handleRunSnapshot}
                 onTestConnections={handleTestConnections}

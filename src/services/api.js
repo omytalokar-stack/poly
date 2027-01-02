@@ -634,18 +634,6 @@ export async function toggleBotMaster(running) {
   return { botRunning: mockState.botRunning };
 }
 
-export async function toggleTradingMode(mode) {
-  if (!USE_MOCK) {
-    return requestJson('/api/bot/mode', {
-      method: 'POST',
-      body: JSON.stringify({ mode }),
-    });
-  }
-  await delay(100);
-  mockState.mode = mode;
-  return { mode: mockState.mode };
-}
-
 export async function runSnapshotNow() {
   if (!USE_MOCK) {
     return requestJson('/api/snapshots/run', { method: 'POST' });
