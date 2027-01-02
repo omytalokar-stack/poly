@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
+    "preflight:us": "node scripts/preflightLiveUs.js",
     "test": "node --test"
   },
   "engines": {

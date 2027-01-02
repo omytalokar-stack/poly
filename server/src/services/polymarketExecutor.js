@@ -87,7 +87,7 @@ export function createPolymarketExecutor({ clientFactory = createDefaultClient }
         !response ||
         !response.positions ||
         typeof response.positions !== 'object' ||
-        typeof response.eof !== 'boolean'
+        (response.eof !== undefined && typeof response.eof !== 'boolean')
       ) {
         throw new Error('Polymarket US returned an invalid positions response');
       }
@@ -104,7 +104,7 @@ export function createPolymarketExecutor({ clientFactory = createDefaultClient }
         }
       }
 
-      cursor = response?.eof === false ? response.nextCursor : undefined;
+      cursor = response?.eof === true ? undefined : response.nextCursor;
       if (response?.eof === false && !cursor) {
         throw new Error('Polymarket US positions response omitted its next cursor');
       }
